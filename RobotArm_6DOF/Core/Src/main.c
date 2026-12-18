@@ -84,8 +84,8 @@ static const uint32_t servo_channels[SERVO_COUNT] = {
 static const uint8_t servo_min_deg[SERVO_COUNT] = {0, 0, 0, 0, 0, 45};
 static const uint8_t servo_max_deg[SERVO_COUNT] = {180, 180, 180, 180, 180, 135};
 static uint8_t servo_enabled[SERVO_COUNT] = {0};
-static uint8_t servo_current_deg[SERVO_COUNT] = {90, 135, 60, 90, 60, 90};
-static uint8_t servo_target_deg[SERVO_COUNT] = {90, 135, 60, 90, 60, 90};
+static uint8_t servo_current_deg[SERVO_COUNT] = {90, 135, 180, 90, 30, 135};
+static uint8_t servo_target_deg[SERVO_COUNT] = {90, 135, 180, 90, 30, 135};
 
 /* Each RX interrupt owns the unfinished line and publishes complete frames.
  * One spare slot distinguishes empty from full. TX buffers stay valid until
