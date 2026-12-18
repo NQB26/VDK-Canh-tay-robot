@@ -51,16 +51,18 @@ Chương trình cũng nhận `/dev/ttyACM0` hoặc đường dẫn ổn định 
 Python kiểm tra `PING` → `PONG XY1` rồi đọc `STATUS`. Sau reset, ví dụ phản hồi từ mô hình là
 
 ```text
-OK X=254.2 Y=73.3 mm J=90,135,60,90,60,90 PWM=0x00 IDLE
+OK X=160.2 Y=230.9 mm J=90,135,120,90,60,90 PWM=0x00 IDLE
 ```
 
-**Thử không tải trước.** Ở dấu nhắc `XY>`, nhập `255 70` hoặc `255,70` rồi nhấn Enter. Dùng dấu chấm cho phần thập phân. Chờ `DONE` trước khi nhập điểm tiếp theo. Ví dụ sau dùng tín hiệu mô phỏng khi bắt đầu từ góc mặc định.
+**Kiểm tra chiều J3 trước khi chạy XY.** Đỡ cánh tay, tách tải và bảo đảm trục có khoảng trống để quay. Sau reset, thử riêng `J3 -1` rồi `J3 +1`, chờ `DONE` sau mỗi lệnh. Góc lệnh phải đi từ 120° xuống 119° rồi trở lại 120°. Xung trên PB0 tương ứng là 1233 → 1242 → 1233 µs. Lần bật PWM đầu tiên có thể gây chuyển động lớn hơn 1° nếu vị trí thực khác góc khởi tạo.
+
+Khi đã xác nhận chiều quay và khoảng trống cho cả ba khớp, có thể thử XY. Ở dấu nhắc `XY>`, nhập `255 70` hoặc `255,70` rồi nhấn Enter. Dùng dấu chấm cho phần thập phân. Chờ `DONE` trước khi nhập điểm tiếp theo. Ví dụ sau dùng tín hiệu mô phỏng khi bắt đầu từ góc mặc định.
 
 ```text
 XY> 255 70
-DONE X=255.1 Y=69.9 mm J=90,135,58,90,62,90 PWM=0x16 IDLE
+DONE X=255.4 Y=69.9 mm J=90,128,75,90,47,90 PWM=0x16 IDLE
 XY> 260 40
-DONE X=259.8 Y=40.0 mm J=90,129,58,90,60,90 PWM=0x16 IDLE
+DONE X=259.9 Y=40.0 mm J=90,122,75,90,45,90 PWM=0x16 IDLE
 XY> 0 0
 ERR unreachable XY; holding
 ```
@@ -85,12 +87,14 @@ X và Y là **tọa độ tuyệt đối, đơn vị mm** trong mặt phẳng ch
 | --- | --- | ---: | --- |
 | J1 – Đế | PA6 / TIM3_CH1 | 90° | Giữ nguyên |
 | J2 – Vai | PA7 / TIM3_CH2 | 135° | 45–135° |
-| J3 – Khuỷu | PB0 / TIM3_CH3 | 60° | 45–135° |
+| J3 – Khuỷu | PB0 / TIM3_CH3 | 120° | 45–135° |
 | J4 – Xoay cổ tay | PB1 / TIM3_CH4 | 90° | Giữ nguyên |
 | J5 – Gập cổ tay | PB6 / TIM4_CH1 | 60° | 45–135° |
 | J6 – Kẹp | PB7 / TIM4_CH2 | 90° | Giữ nguyên |
 
-Theo mô hình từ Bach, các khâu dài 100, 100 và 90 mm. Góc tương đối mỗi khâu là góc servo trừ 90°. Tọa độ đầu khâu cuối bằng tổng ba vectơ với góc lần lượt là q1, q1+q2 và q1+q2+q3. Khoảng cách đến gốc không quá 290 mm chỉ là điều kiện cần. Giới hạn khớp khiến nhiều điểm gần gốc không tới được.
+**J3 lắp ngược chiều.** Firmware dùng `180° − góc lệnh J3` khi ghi PWM cho TIM3_CH3. Mốc giữa là 90°. Góc khởi tạo J3 trong mô hình đã đổi từ 60° sang 120° để giữ nguyên xung đầu tiên của bản Windows/Ubuntu trước đây. Các lệnh XY, J3, CSV và phản hồi STATUS đều dùng góc khớp trong mô hình. Khi dùng lại bộ góc CSV cũ để tái tạo cùng tư thế vật lý, đổi riêng giá trị thứ ba thành `180 − giá trị cũ` một lần. Với lệnh mới, nhập trực tiếp góc mong muốn.
+
+Theo mô hình từ Bach, các khâu dài 100, 100 và 90 mm. Góc tương đối mỗi khâu là góc lệnh của khớp trừ 90°. Tọa độ đầu khâu cuối bằng tổng ba vectơ với góc lần lượt là q1, q1+q2 và q1+q2+q3. Khoảng cách đến gốc không quá 290 mm chỉ là điều kiện cần. Giới hạn khớp khiến nhiều điểm gần gốc không tới được.
 
 STM32 duyệt góc nguyên J2 và J3, tính hướng J5 gần nhất rồi kiểm tra sai số bằng động học thuận. Trong các nghiệm cách đích không quá 1,5 mm theo mô hình, chương trình cân nhắc cả sai số và quãng quay từ tư thế hiện tại. Nếu không tìm được nghiệm, firmware trả lỗi trước khi bật PWM. Nếu góc J2/J3/J5 đang ngoài miền XY do điều khiển riêng, cần chỉnh lại từng khớp trước.
 
@@ -107,7 +111,7 @@ Cấu hình USART2 **115200 baud, 8N1**, không điều khiển luồng. Mỗi d
 | `255 70` | `XY 255.000 70.000` | Đi tới một điểm |
 | `STATUS` | `STATUS` | Tọa độ mô hình, 6 góc, mặt nạ PWM và trạng thái |
 | `J1 90`, `J4 -5`, `J6 +5` | Cùng cú pháp | Góc tuyệt đối hoặc tương đối. J1–J5 cho phép 0–180°, J6 cho phép 45–135° |
-| `90,135,60,90,60,90` | Sáu góc CSV | Bật cả sáu kênh và chuyển đến tư thế |
+| `90,135,120,90,60,90` | Sáu góc CSV | Bật cả sáu kênh và chuyển đến tư thế |
 | `STOP` | `STOP` | Dừng, giữ góc lệnh |
 | `OFF 1`, `OFF ALL` | Cùng cú pháp sau khi xác nhận | Tắt PWM từng kênh hoặc tất cả |
 | `HELP`, `PING` | Cùng cú pháp | Trợ giúp hoặc kiểm tra kết nối |

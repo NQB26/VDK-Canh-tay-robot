@@ -84,8 +84,11 @@ static const uint32_t servo_channels[SERVO_COUNT] = {
 static const uint8_t servo_min_deg[SERVO_COUNT] = {0, 0, 0, 0, 0, 45};
 static const uint8_t servo_max_deg[SERVO_COUNT] = {180, 180, 180, 180, 180, 135};
 static uint8_t servo_enabled[SERVO_COUNT] = {0};
-static uint8_t servo_current_deg[SERVO_COUNT] = {90, 135, 60, 90, 60, 90};
-static uint8_t servo_target_deg[SERVO_COUNT] = {90, 135, 60, 90, 60, 90};
+/* Logical angles. J3 starts at 120 so its first pulse still drives the
+ * same 60-degree shaft position as before the mounting correction. */
+#define INITIAL_JOINT_ANGLES {90, 135, 120, 90, 60, 90}
+static uint8_t servo_current_deg[SERVO_COUNT] = INITIAL_JOINT_ANGLES;
+static uint8_t servo_target_deg[SERVO_COUNT] = INITIAL_JOINT_ANGLES;
 
 /* Each RX interrupt owns the unfinished line and publishes complete frames.
  * One spare slot distinguishes empty from full. TX buffers stay valid until
@@ -193,6 +196,11 @@ static void Report(const char *prefix)
 
 static void Servo_WriteAngle(uint8_t index, uint8_t angle)
 {
+  /* J3 is mounted in reverse. Mirror only at the PWM boundary so the
+   * kinematics, interpolation, UART commands and STATUS share one frame. */
+  if (index == SERVO_XY_JOINT_2)
+    angle = (uint8_t)(180U - angle);
+
   /* TIM3/TIM4 tick at 1 MHz: one compare count = 1 microsecond. */
   uint32_t pulse = SERVO_MIN_PULSE_US +
     ((uint32_t)angle * (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US) + 90U) / 180U;

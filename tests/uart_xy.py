@@ -62,7 +62,33 @@ static void feed(const char *text){
   while (*text) receive(*text++);
   loop(); loop();
 }
+static void test_mounting(void){
+  for(int i=0;i<6;i++){
+    uint32_t previous=0;
+    for(int angle=0;angle<=180;angle++){
+      Servo_WriteAngle(i,angle);
+      uint32_t pulse=mock_pulse[i];
+      if(angle==0) assert(pulse==(i==2 ? 2300U : 700U));
+      if(angle==90) assert(pulse==1500);
+      if(angle==180) assert(pulse==(i==2 ? 700U : 2300U));
+      if(angle>0) assert(i==2 ? pulse<previous : pulse>previous);
+      previous=pulse;
+    }
+  }
+  feed("J3 -1\n");
+  assert(servo_current_deg[2]==120 && mock_pulse[2]==1233);
+  ticks+=50;loop();
+  assert(servo_current_deg[2]==119 && mock_pulse[2]==1242);
+  feed("STATUS\n");
+  assert(strstr(output,"J=90,135,119,90,60,90"));
+  feed("J3 120\n");ticks+=50;loop();
+  assert(servo_current_deg[2]==120 && mock_pulse[2]==1233);
+  feed("OFF 3\n");
+  output[0]=0;
+  puts("PASS: only J3 mirrored, initial PWM preserved, relative/absolute angles and STATUS");
+}
 static void test(void){
+  test_mounting();
   for(int i=0;i<6;i++)assert(!servo_enabled[i]);
   feed("XY 0 0\n");
   assert(strstr(output,"ERR unreachable"));
@@ -83,6 +109,7 @@ static void test(void){
   Point actual=ForwardXY(servo_current_deg[1],servo_current_deg[2],servo_current_deg[4]);
   assert(hypotf(actual.x-255,actual.y-70)<=XY_TOL_MM);
   assert(mock_pulse[1]>=1100 && mock_pulse[1]<=1900);
+  assert(mock_pulse[2]==(uint32_t)lroundf(2300.0f-servo_current_deg[2]*1600.0f/180.0f));
   feed("XY 290 0\n");assert(motion.steps);
   ticks+=50;loop();feed("STOP\nJ1 110\n");
   assert(!motion.steps && !servo_enabled[0]);
@@ -96,8 +123,10 @@ static void test(void){
   for(int i=0;i<6;i++)assert(!servo_enabled[i]);
   feed("90,135,60,90,60,90\n");
   for(int i=0;i<6;i++)assert(servo_enabled[i]);
-  feed("STOP\n");
-  uint8_t start[3]={135,60,60}, dest[3];
+  for(int n=0;n<180 && motion.steps;n++){ticks+=50;feed("KEEP\n");}
+  assert(!motion.steps && servo_current_deg[2]==60 && mock_pulse[2]==1767);
+  assert(mock_pulse[1]==1900 && mock_pulse[4]==1233);
+  uint8_t start[3]={135,120,60}, dest[3];
   for(int a=45;a<=135;a+=15)for(int b=45;b<=135;b+=15)for(int c=45;c<=135;c+=15){
     Point goal=ForwardXY(a,b,c);
     if (!SolveXY(goal,start,dest)) {fprintf(stderr, "Failed %d %d %d at %.8f %.8f r2 %.8f\n",a,b,c,goal.x,goal.y,goal.x*goal.x+goal.y*goal.y); abort();}
