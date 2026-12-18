@@ -106,7 +106,7 @@ input[type=range]::-moz-range-thumb{width:22px; height:22px; border-radius:50%; 
 .val span{font-size:16px; color:var(--muted); font-weight:500}
 
 /* Joystick page */
-.sticks{display:grid; grid-template-columns:repeat(3,1fr); gap:20px 28px; justify-items:center; margin-top:10px}
+.sticks{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; justify-items:center; margin-top:10px}
 .stickbox{display:flex; flex-direction:column; align-items:center; gap:12px; width:100%}
 .stick{
   --size:min(100%,250px);
@@ -155,8 +155,8 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 .actions{display:flex; justify-content:flex-end; gap:10px; margin-top:4px}
 
 @media (max-width:820px){
-  .sticks{grid-template-columns:1fr; gap:26px}
-  .stick{--size:min(78vw,260px)}
+  .sticks{gap:10px}
+  .stick{--size:min(100%,225px)}
   .readouts{grid-template-columns:repeat(3,1fr)}
 }
 @media (max-width:640px){
@@ -165,6 +165,31 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
   h1{font-size:26px}
 }
 @media (prefers-reduced-motion:reduce){ .knob{transition:none} }
+
+.commands{position:sticky;top:0;background:var(--bg);padding:8px 0;z-index:2}
+#feedback{background:var(--panel);padding:10px 14px;border-radius:9px;margin:8px 0 18px;overflow-wrap:anywhere}
+#feedback.error{border-left:4px solid var(--danger)}
+.sticks{max-width:670px;margin:20px auto}
+#turn{background:linear-gradient(var(--line),var(--line)) center/78% 2px no-repeat,var(--panel)}
+#vector{display:block;text-align:center;color:var(--accent);font:600 17px monospace;margin:20px auto}
+.aux{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.aux>div{display:flex;align-items:center;justify-content:space-between;gap:6px;background:var(--panel);padding:10px;border-radius:10px}
+.readouts .ro .n{font-size:clamp(15px,2.3vw,20px)}
+.ro small{font-size:12px;color:var(--muted)}
+.service{margin-top:12px}
+.service select{background:var(--panel);padding:10px;border-radius:8px}
+#history{white-space:pre-wrap;overflow-wrap:anywhere;max-height:14em;overflow:auto}
+.speed input{width:min(45vw,300px)}
+.stickbox{min-width:0}
+.stickbox .axes{font-size:16px}
+@media(max-width:660px){
+  .commands{gap:6px}
+  .commands .btn{padding:8px 10px;font-size:14px;flex:auto}
+  .aux{grid-template-columns:1fr}
+  .ro{padding:8px 6px}
+  .readouts{gap:6px}
+  .stickbox .axes{font-size:14px}
+}
 </style>
 </head>
 <body>
@@ -188,34 +213,62 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
     Trình duyệt này không hỗ trợ Web Bluetooth. Hãy mở bằng Chrome hoặc Edge (máy tính, Android) qua HTTPS hoặc localhost. Trên iPhone, dùng trình duyệt Bluefy.
   </div>
 
-  <div class="bar">
-    <button class="btn danger" id="btnStop" title="Gửi STOP: các khớp dừng và giữ vị trí hiện tại">Dừng</button>
-    <button class="btn" id="btnHome" title="Đưa lần lượt từng khớp về góc ban đầu đặt trong firmware">Về vị trí home</button>
-    <button class="btn" id="btnSync" title="Gửi STATUS và cập nhật góc theo robot">Đồng bộ góc</button>
-    <button class="btn" id="btnOff" title="Gửi OFF ALL: tắt PWM, servo mất lực giữ">Thả lỏng servo</button>
-    <span class="grow"></span>
+  <div class="bar commands">
+    <button class="btn danger" id="btnStop">■ Dừng</button>
+    <button class="btn" id="btnSync">Đồng bộ góc</button>
+    <button class="btn" id="btnHome">Về Home</button>
+    <button class="btn" id="btnPing">Ping</button>
+    <button class="btn" id="btnOff">Tắt tất cả PWM</button>
   </div>
-
-  <!-- Trang 1 -->
+  <div id="feedback" role="status">Kết nối RobotArm để nhận trạng thái từ STM32.</div>
   <section class="page" id="page-sliders" role="tabpanel" aria-labelledby="tab-sliders">
-    <p class="hint">Mỗi lần chỉ một khớp chuyển động: kéo thanh trượt nào thì khớp đó di chuyển, các khớp còn lại giữ nguyên.</p>
+    <div class="bar">
+      <label><input type="checkbox" id="batch"> Soạn tư thế 6 khớp</label>
+      <button class="btn primary" id="apply" hidden>Gửi 6 góc</button>
+    </div>
+    <p class="hint" id="modeHint">Kéo để điều khiển từng khớp. Khớp trước sẽ dừng khi bạn đổi khớp.</p>
     <div id="sliderList"></div>
   </section>
 
-  <!-- Trang 2 -->
   <section class="page" id="page-joystick" role="tabpanel" aria-labelledby="tab-joystick" hidden>
-    <div class="bar">
-      <div class="speed">
-        <label for="speed">Tốc độ</label>
-        <input type="range" id="speed" min="10" max="50" step="5" value="40">
-        <output id="speedOut">40°/giây</output>
+    <div class="speed">
+      <label for="speed">Tốc độ</label>
+      <input type="range" id="speed" min="10" max="100" step="5" value="40">
+      <output id="speedOut">40%</output>
+    </div>
+    <p class="hint">Giữ và kéo một hoặc cả hai cần. Thả để dừng. Trước khi dùng, đặt J2, J3 và J5 trong khoảng 45–135°. Ở 100%, mỗi trục X/Y tối đa 15 mm/s và đế tối đa 20°/s.</p>
+    <div class="sticks" id="sticks">
+      <div class="stickbox">
+        <strong>Di chuyển XY</strong>
+        <div id="xy" class="stick" role="application" aria-label="Di chuyển theo X và Y"><div class="knob"></div></div>
+        <div class="axes">J2 · J3 · J5</div>
+      </div>
+      <div class="stickbox">
+        <strong>Xoay đế</strong>
+        <div id="turn" class="stick" role="application" aria-label="Xoay đế sang trái hoặc phải"><div class="knob"></div></div>
+        <div class="axes">J1 · Trái / Phải</div>
       </div>
     </div>
-    <p class="hint">Firmware chỉ cho một khớp chạy mỗi lần. Khi đẩy nhiều trục cùng lúc, trục bị đẩy lệch nhiều nhất sẽ được điều khiển. Tốc độ tối đa của servo là 50°/giây.</p>
-    <div class="sticks" id="sticks"></div>
-    <div class="readouts" id="readouts"></div>
+    <output id="vector">X 0 · Y 0 · Xoay 0</output>
+    <div class="aux">
+      <div><button class="btn" data-joint="4" data-step="-5">−5°</button><b>J4 · Xoay cổ tay</b><button class="btn" data-joint="4" data-step="5">+5°</button></div>
+      <div><button class="btn" data-joint="6" data-step="-5">−5°</button><b>J6 · Kẹp</b><button class="btn" data-joint="6" data-step="5">+5°</button></div>
+    </div>
   </section>
-
+  <div class="readouts" id="readouts"></div>
+  <p class="hint">Lần đồng bộ gần nhất · góc lệnh → đích, trạng thái PWM. STM32 chưa đo góc thực tế.</p>
+  <details class="help">
+    <summary>Lệnh hệ thống và nhật ký</summary>
+    <div class="bar service">
+      <button class="btn" id="btnHelp">Đọc HELP</button>
+      <select id="offJoint" aria-label="Khớp cần tắt PWM">
+        <option>J1</option><option>J2</option><option>J3</option>
+        <option>J4</option><option>J5</option><option>J6</option>
+      </select>
+      <button class="btn" id="offOne">Tắt PWM khớp</button>
+    </div>
+    <pre id="history"></pre>
+  </details>
   <details class="help">
     <summary>Không thấy module trong danh sách thiết bị?</summary>
     <p>Web Bluetooth chỉ thấy module BLE (HM-10, JDY-08, JDY-23, AT-09, HC-08, ESP32…). HC-06 và HC-05 dùng Bluetooth Classic nên không hiện trong danh sách và không kết nối được từ trình duyệt. Hãy dùng module BLE hoặc ứng dụng điện thoại hỗ trợ Bluetooth Classic.</p>
@@ -233,7 +286,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
     <div class="field">
       <label for="preset">Loại module BLE</label>
       <select id="preset">
-        <option value="hm10">HM-10 / JDY-08 / JDY-23 / HC-08 (FFE0 / FFE1)</option>
+        <option value="hm10">RobotArm · ESP32-C3 (FFE0 / FFE1)</option>
         <option value="nus">Nordic UART (nRF, ESP32)</option>
         <option value="esp32">ESP32 BLE ví dụ Arduino</option>
         <option value="custom">Tuỳ chỉnh</option>
@@ -251,7 +304,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
     <div class="field">
       <label>Giới hạn góc từng khớp (độ)</label>
       <div class="limits" id="limits"></div>
-      <span class="fh">Firmware đã giới hạn sẵn. Bạn chỉ có thể thu hẹp thêm, ví dụ để tránh cánh tay chạm vật cản.</span>
+      <span class="fh">Áp dụng cho góc đặt trên web. Joystick dùng giới hạn trong STM32.</span>
     </div>
     <div class="actions">
       <button type="button" class="btn" id="dlgCancel">Huỷ</button>
@@ -271,13 +324,10 @@ const JOINTS = [
   {name:'Đế',          sub:'xoay trái/phải', home:90, min:0,  max:180, start:90},
   {name:'Vai',         sub:'nâng/hạ',        home:135, min:0,  max:180, start:135},
   {name:'Khuỷu',       sub:'gập/duỗi',       home:60, min:0,  max:180, start:60},
-  {name:'Cổ tay nâng', sub:'ngẩng/cúi',      home:90, min:0,  max:180, start:90},
-  {name:'Cổ tay xoay', sub:'xoay',           home:60, min:0,  max:180, start:60},
+  {name:'Cổ tay xoay', sub:'xoay độc lập',      home:90, min:0,  max:180, start:90},
+  {name:'Cổ tay nâng', sub:'di chuyển XY',           home:60, min:0,  max:180, start:60},
   {name:'Kẹp',         sub:'mở/đóng',        home:90, min:45, max:135, start:90},
 ];
-const SERVO_SPEED = 50;       // °/giây: firmware tăng 1° mỗi 20 ms
-const MIN_GAP_MS = 130;       // khoảng cách tối thiểu giữa 2 lệnh (firmware vừa nhận vừa trả lời qua UART 9600 baud)
-
 const PRESETS = {
   hm10:  {service:'ffe0', char:'ffe1'},
   nus:   {service:'6e400001-b5a3-f393-e0a9-e50e24dcca9e', char:'6e400002-b5a3-f393-e0a9-e50e24dcca9e'},
@@ -285,12 +335,6 @@ const PRESETS = {
 };
 const FALLBACKS = [PRESETS.hm10, PRESETS.nus, PRESETS.esp32, {service:'fff0', char:'fff2'}];
 const NUS_NOTIFY = {'6e400001-b5a3-f393-e0a9-e50e24dcca9e':'6e400003-b5a3-f393-e0a9-e50e24dcca9e'};
-
-const STICKS = [
-  {title:'Joystick 1', x:0, y:1},
-  {title:'Joystick 2', x:4, y:2},
-  {title:'Joystick 3', x:5, y:3},
-];
 
 const DEFAULTS = {
   preset:'hm10', service:PRESETS.hm10.service, char:PRESETS.hm10.char, speed:40,
@@ -309,7 +353,7 @@ function saveCfg(){ try{ localStorage.setItem('robotarm6dof.cfg2', JSON.stringif
 const $ = (s, r=document) => r.querySelector(s);
 const $$ = (s, r=document) => [...r.querySelectorAll(s)];
 const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 
 const angles = JOINTS.map(j => j.start);
 
@@ -335,6 +379,7 @@ async function connect(){
   const list = [{service:cfg.service, char:cfg.char}, ...FALLBACKS];
   try{
     const services = [...new Set(list.map(p => toUuid(p.service)))];
+    setStatus('busy','Chọn RobotArm…');
     device = await navigator.bluetooth.requestDevice({acceptAllDevices:true, optionalServices:services});
     setStatus('busy','Đang kết nối…');
     device.addEventListener('gattserverdisconnected', onDisconnected);
@@ -348,12 +393,14 @@ async function connect(){
       }catch(e){}
     }
     if(!found) throw new Error('Không tìm thấy characteristic ghi dữ liệu. Kiểm tra UUID trong Cài đặt.');
-    txChar = found.c;
     await enableNotify(found);
+    txChar = found.c;
     setStatus('on','Đã kết nối · ' + (device.name || 'thiết bị BLE'));
-    setTimeout(() => sendRaw('STATUS\n', 450), 300);   // đồng bộ góc, không làm robot chuyển động
+    feedback('Đã kết nối BLE. Đang đọc trạng thái STM32…');
+    command('STATUS');
   }catch(err){
     txChar = null;
+    disconnect();
     setStatus('', 'Chưa kết nối');
     if(!/cancel/i.test(err.message || '')) alert('Không kết nối được: ' + (err.message || err) +
       (err.name==='SecurityError' ? '\nHãy mở trang qua HTTPS hoặc localhost.' : ''));
@@ -364,13 +411,26 @@ async function enableNotify({s,c,p}){
     let nc = null;
     if(c.properties.notify || c.properties.indicate) nc = c;
     else if(NUS_NOTIFY[String(p.service).toLowerCase()]) nc = await s.getCharacteristic(NUS_NOTIFY[String(p.service).toLowerCase()]);
-    if(!nc) return;
+    if(!nc) throw new Error('Không có Notify');
     await nc.startNotifications();
     nc.addEventListener('characteristicvaluechanged', onRx);
-  }catch(e){}
+  }catch(e){ throw new Error('Không bật được Notify. Kiểm tra ghép đôi BLE và UUID.'); }
 }
 function disconnect(){ if(device && device.gatt.connected) device.gatt.disconnect(); }
-function onDisconnected(){ txChar=null; homeToken++; lastTouched=null; setStatus('', 'Mất kết nối'); }
+function onDisconnected(event){
+  if(event.target!==device) return;
+  txChar=null;
+  generation++;
+  pending=null;
+  writing=false;
+  readyAt=0;
+  rxBuf='';
+  resetPads();
+  setStatus('', 'Mất kết nối');
+  feedback('Mất BLE. Kiểm tra robot trước khi kết nối lại.',true);
+  $$('.ro .n').forEach(el=>el.textContent='—');
+  $$('.ro small').forEach(el=>el.textContent='PWM —');
+}
 btnConnect.addEventListener('click', () => (txChar ? disconnect() : connect()));
 
 /* Nhận phản hồi từ robot */
@@ -378,6 +438,7 @@ const decoder = new TextDecoder();
 let rxBuf = '';
 function onRx(e){
   rxBuf += decoder.decode(e.target.value);
+  if(rxBuf.length>512){rxBuf='';feedback('Phản hồi UART quá dài.',true);return;}
   let k;
   while((k = rxBuf.search(/[\r\n]/)) >= 0){
     const line = rxBuf.slice(0,k).trim();
@@ -385,86 +446,175 @@ function onRx(e){
     if(line) handleReply(line);
   }
 }
+/* One GATT operation at a time. Keep only the most recent slider target.
+ * A cancelled transfer may only be followed by STOP, which resets the ESP parser. */
+const NEUTRAL = 'J,0,0,0,0';
+const batch = $('#batch');
+const pads = [$('#xy'), $('#turn')].map(el => ({el, id:null, x:0, y:0}));
+const held = () => pads.some(p => p.id !== null);
+const feedback = (text, error=false) => {
+  $('#feedback').textContent = text;
+  $('#feedback').classList.toggle('error',error);
+};
+let pending = null, writing = false, generation = 0, readyAt = 0;
+let needsArm = false, nextJoy = 0;
+const now = () => performance.now();
+const encoder = new TextEncoder();
+
 function handleReply(line){
   lastReplyEl.textContent = line;
-  const m = line.match(/^J([1-6]):\s*(\d+)\s*->\s*(\d+),\s*(ON|OFF)/);
-  if(m){                                   // phản hồi của STATUS: cập nhật góc thật
-    const i = Number(m[1]) - 1;
-    angles[i] = Number(m[2]);
-    refreshUI(i);
+  const log = $('#history');
+  log.textContent = (log.textContent+line+'\n').split('\n').slice(-41).join('\n');
+  log.scrollTop = log.scrollHeight;
+  const m = line.match(/^J([1-6]):\s*(\d+)\s*->\s*(\d+),\s*(ON|OFF)$/);
+  if(m){
+    const i = Number(m[1])-1;
+    const card = $(`[data-ro="${i}"]`);
+    $('.n',card).textContent = m[2]+'° → '+m[3]+'°';
+    $('small',card).textContent = 'PWM '+m[4];
+    if(!batch.checked && !pending && !held()){
+      angles[i] = clamp(Number(m[2]), ...cfg.limits[i]);
+      refreshUI(i);
+    }
+    if(i===5) feedback('Đã cập nhật bảng trạng thái từ STM32.');
+    return;
+  }
+  if(line.startsWith('ERR')){
+    if(held()) stop();
+    feedback(line.replace('J2-J4','J2/J3/J5'),true);
+  } else if(line.startsWith('OK') || line==='PONG') feedback(line);
+}
+
+function resetPads(){
+  for(const p of pads){
+    p.id = null;
+    p.x = p.y = 0;
+    p.el.classList.remove('drag');
+    $('.knob',p.el).style.transform = '';
+  }
+  needsArm = false;
+  showVector();
+}
+function motionVector(){
+  const scale = v => {
+    const value = Math.round(v * cfg.speed);
+    return Math.abs(value)<8 ? 0 : clamp(value,-100,100);
+  };
+  return [scale(pads[0].x), scale(pads[0].y), scale(pads[1].x)];
+}
+function showVector(){
+  const [x,y,t] = motionVector();
+  $('#vector').textContent = `X ${x} · Y ${y} · Xoay ${t}`;
+}
+function connected(){
+  if(txChar) return true;
+  feedback('Hãy kết nối BLE trước khi điều khiển.',true);
+  return false;
+}
+function command(line){
+  if(!connected() || pending==='STOP') return;
+  if(pending===NEUTRAL && line!==NEUTRAL){
+    feedback('Chờ joystick dừng rồi gửi lại.',true);
+    return;
+  }
+  if(held()){ feedback('Thả joystick trước khi gửi lệnh khác.',true); return; }
+  pending = line;
+  pump();
+}
+function stop(){
+  resetPads();
+  generation++;
+  pending = txChar ? 'STOP' : null;
+  readyAt = 0;
+  pump();
+}
+async function pump(){
+  if(!txChar || writing || now()<readyAt) return;
+  let line = pending;
+  pending = null;
+  if(!line && held() && now()>=nextJoy){
+    if(!needsArm && now()-nextJoy > 120){
+      stop(); // do not resume after a stalled page
+      return;
+    }
+    line = needsArm ? NEUTRAL : 'J,'+motionVector().join(',')+',1';
+    needsArm = false;
+    nextJoy = now()+50;
+  }
+  if(!line) return;
+  const char = txChar, token = generation;
+  writing = true;
+  try{
+    const bytes = encoder.encode(line+'\n');
+    for(let i=0; i<bytes.length; i+=20){
+      if(token!==generation || char!==txChar) return;
+      const part = bytes.slice(i,i+20);
+      if(char.properties.write && char.writeValueWithResponse) await char.writeValueWithResponse(part);
+      else if(char.properties.writeWithoutResponse) await char.writeValueWithoutResponse(part);
+      else await char.writeValue(part);
+    }
+    if(token!==generation) return;
+    lastSentEl.textContent = line;
+    const gap = line==='HELP' ? 450 : line==='STATUS' ? 250 : line.startsWith('J,') ? 0 : 130;
+    readyAt = now()+gap;
+  }catch(err){
+    if(char===txChar){
+      feedback('Lỗi gửi BLE · '+err.message,true);
+      disconnect(); // ESP32 requests STOP even after an incomplete BLE write
+    }
+  }finally{
+    if(char===txChar) writing = false;
   }
 }
+setInterval(pump,10);
 
-/* Gửi dữ liệu */
-let chain = Promise.resolve(), inflight = 0, quietUntil = 0;
-async function write(text){
-  const bytes = new TextEncoder().encode(text);
-  for(let i=0;i<bytes.length;i+=20){
-    const part = bytes.slice(i,i+20);
-    if(txChar.properties.writeWithoutResponse) await txChar.writeValueWithoutResponse(part);
-    else await txChar.writeValue(part);
+function setAngle(i,v){
+  angles[i] = clamp(v, ...cfg.limits[i]);
+  refreshUI(i);
+  if(!batch.checked) command('J'+(i+1)+' '+angles[i]);
+}
+function sendPose(values){
+  if(!connected()) return;
+  if(!values.every((v,i)=>Number.isInteger(v) && v>=cfg.limits[i][0] && v<=cfg.limits[i][1])){
+    feedback('Có góc nằm ngoài giới hạn đã đặt.',true); return;
+  }
+  if(!confirm('Bật cả 6 servo và di chuyển đồng thời đến '+values.join('°, ')+'°?')) return;
+  values.forEach((v,i)=>{angles[i]=v;refreshUI(i);});
+  command(values.join(','));
+}
+batch.onchange = () => {
+  if(pending?.match(/^J[1-6] /)) pending = null;
+  $('#apply').hidden = !batch.checked;
+  $('#modeHint').textContent = batch.checked
+    ? 'Chỉnh đủ sáu góc rồi bấm Gửi 6 góc. STM32 sẽ bật cả sáu kênh PWM.'
+    : 'Kéo để điều khiển từng khớp. Khớp trước sẽ dừng khi bạn đổi khớp.';
+};
+$('#apply').onclick = () => sendPose(angles);
+$('#btnStop').onclick = stop;
+$('#btnSync').onclick = () => command('STATUS');
+$('#btnPing').onclick = () => command('PING');
+$('#btnHome').onclick = () => {
+  if(held()){stop();return;}
+  sendPose(JOINTS.map(j=>j.home));
+};
+$('#btnHelp').onclick = () => command('HELP');
+function turnOff(which){
+  if(!connected()) return;
+  if(held()){stop();return;}
+  if(confirm('Tắt PWM '+(which==='ALL'?'tất cả khớp':'J'+which)+' có thể làm tay rơi. Bạn đã đỡ cánh tay chưa?')){
+    command('OFF '+which);
   }
 }
-function sendRaw(text, quiet = MIN_GAP_MS){
-  if(!txChar) return Promise.resolve();
-  inflight++;
-  quietUntil = Math.max(quietUntil, Date.now() + quiet);
-  lastSentEl.textContent = JSON.stringify(text);
-  chain = chain.then(() => write(text))
-    .catch(e => { lastSentEl.textContent = 'Lỗi gửi: ' + (e.message || e); })
-    .finally(() => { inflight--; });
-  return chain;
-}
-
-/* Firmware chỉ chạy một khớp mỗi lần: chỉ gửi khớp vừa chạm gần nhất, giá trị mới nhất */
-let lastTouched = null;
-setInterval(() => {
-  if(!txChar || lastTouched === null || inflight || Date.now() < quietUntil) return;
-  const i = lastTouched; lastTouched = null;
-  sendRaw(`J${i+1} ${Math.round(angles[i])}\n`);
-}, 30);
-
-/* ============ Đặt góc ============ */
-function setAngle(i, v){
-  const [lo,hi] = cfg.limits[i];
-  v = clamp(v, lo, hi);
-  const changed = Math.round(v) !== Math.round(angles[i]);
-  angles[i] = v;
-  if(changed){ lastTouched = i; refreshUI(i); }
-}
-let homeToken = 0;
-function userTouched(){ homeToken++; }
-
-/* ============ Nút chức năng ============ */
-$('#btnStop').addEventListener('click', () => {
-  homeToken++; lastTouched = null;
-  sendRaw('STOP\n', 200);
-  setTimeout(() => sendRaw('STATUS\n', 450), 250);   // lấy lại góc thực tế sau khi dừng
+$('#btnOff').onclick = () => turnOff('ALL');
+$('#offOne').onclick = () => turnOff($('#offJoint').value.slice(1));
+$$('[data-joint]').forEach(b=>b.onclick=()=>{
+  const i = Number(b.dataset.joint)-1;
+  const j = JOINTS[i];
+  if(cfg.limits[i][0]!==j.min || cfg.limits[i][1]!==j.max){
+    feedback('Khớp này có giới hạn riêng. Hãy dùng thanh trượt.',true); return;
+  }
+  command('J'+(i+1)+' '+(Number(b.dataset.step)>0?'+':'')+b.dataset.step);
 });
-$('#btnSync').addEventListener('click', () => sendRaw('STATUS\n', 450));
-$('#btnOff').addEventListener('click', () => {
-  if(!confirm('Servo sẽ mất lực giữ và cánh tay có thể rơi xuống. Hãy đỡ cánh tay rồi tiếp tục?')) return;
-  homeToken++; lastTouched = null;
-  sendRaw('OFF ALL\n', 250);
-  JOINTS.forEach((_,i) => { angles[i] = 90; refreshUI(i); });
-});
-$('#btnHome').addEventListener('click', goHome);
-async function goHome(){
-  const my = ++homeToken;
-  lastTouched = null;
-  for(let i=0;i<JOINTS.length;i++){
-    if(my !== homeToken) return;
-    const target = clamp(JOINTS[i].home, cfg.limits[i][0], cfg.limits[i][1]);
-    const diff = Math.abs(angles[i] - target);
-    if(Math.round(diff) === 0) continue;
-    if(!txChar){ angles[i] = target; refreshUI(i); continue; }
-    while(inflight || Date.now() < quietUntil){ await sleep(30); }
-    if(my !== homeToken) return;
-    angles[i] = target; refreshUI(i);
-    sendRaw(`J${i+1} ${Math.round(target)}\n`);
-    await sleep(diff / SERVO_SPEED * 1000 + 250);     // chờ khớp chạy xong rồi mới sang khớp kế tiếp
-  }
-}
 
 /* ============ Trang thanh trượt ============ */
 const sliderList = $('#sliderList');
@@ -486,84 +636,89 @@ function buildSliders(){
         <button type="button" data-d="1" aria-label="Tăng 1 độ ${j.name}">+</button>
       </div>`;
     const range = $('input', row);
-    range.addEventListener('input', () => { userTouched(); setAngle(i, Number(range.value)); });
+    range.addEventListener('input', () => { setAngle(i, Number(range.value)); });
     $$('.stepper button', row).forEach(b => b.addEventListener('click', () => {
-      userTouched(); setAngle(i, Math.round(angles[i]) + Number(b.dataset.d));
+      setAngle(i, Math.round(angles[i]) + Number(b.dataset.d));
     }));
     sliderList.appendChild(row);
     paintRange(range);
   });
 }
-function paintRange(r){ r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'); }
+function paintRange(r){ r.style.setProperty('--p', ((r.value - r.min) / Math.max(1, r.max - r.min) * 100) + '%'); }
 
-/* ============ Trang joystick ============ */
-const sticksEl = $('#sticks'), readoutsEl = $('#readouts');
-const stickStates = [];
-function buildSticks(){
-  sticksEl.innerHTML=''; stickStates.length=0;
-  STICKS.forEach(s => {
-    const box = document.createElement('div');
-    box.className = 'stickbox';
-    box.innerHTML = `
-      <div class="stick" role="application" aria-label="${s.title}: ${JOINTS[s.x].name} (trái/phải), ${JOINTS[s.y].name} (lên/xuống)"><div class="knob"></div></div>
-      <div class="axes">
-        <span><small>Ngang</small>${JOINTS[s.x].name}</span>
-        <span><small>Dọc</small>${JOINTS[s.y].name}</span>
-      </div>`;
-    sticksEl.appendChild(box);
-    stickStates.push(makeStick($('.stick',box), s));
-  });
-  readoutsEl.innerHTML = JOINTS.map((j,i) => `
-    <div class="ro"><b>${j.name}</b><div class="n" data-ro="${i}">${Math.round(angles[i])}°</div>
-    <div class="bar2"><i data-bar="${i}"></i></div></div>`).join('');
-  JOINTS.forEach((_,i) => refreshUI(i));
-}
-function makeStick(el, map){
-  const knob = $('.knob', el);
-  const st = {x:0, y:0, map};
-  let pid = null;
-  const move = e => {
-    const r = el.getBoundingClientRect();
-    const R = r.width/2, max = R - knob.offsetWidth/2;
-    let dx = e.clientX - (r.left+R), dy = e.clientY - (r.top+R);
-    const len = Math.hypot(dx,dy);
-    if(len > max){ dx *= max/len; dy *= max/len; }
-    st.x = dx/max; st.y = -dy/max;
-    knob.style.transform = `translate(${dx}px,${dy}px)`;
-  };
-  const end = () => { pid=null; st.x=0; st.y=0; knob.style.transform=''; el.classList.remove('drag'); };
-  el.addEventListener('pointerdown', e => { pid=e.pointerId; el.setPointerCapture(pid); el.classList.add('drag'); move(e); });
-  el.addEventListener('pointermove', e => { if(e.pointerId===pid) move(e); });
-  el.addEventListener('pointerup', end);
-  el.addEventListener('pointercancel', end);
-  el.addEventListener('lostpointercapture', end);
-  return st;
-}
-const DEAD = 0.12;
-function shape(v){
-  const a = Math.abs(v);
-  if(a < DEAD) return 0;
-  const n = (a - DEAD)/(1 - DEAD);
-  return Math.sign(v) * n * n;
-}
-let lastT = performance.now();
-function tick(t){
-  const dt = Math.min((t-lastT)/1000, 0.1); lastT = t;
-  let best = null;                                   // chỉ điều khiển trục bị đẩy nhiều nhất
-  for(const s of stickStates){
-    for(const [axis, j] of [[s.x, s.map.x],[s.y, s.map.y]]){
-      const v = shape(axis);
-      if(v && (!best || Math.abs(v) > Math.abs(best.v))) best = {j, v};
-    }
-  }
-  if(best){ userTouched(); setAngle(best.j, angles[best.j] + best.v * cfg.speed * dt); }
-  requestAnimationFrame(tick);
-}
+/* Joystick gửi vận tốc. STM32 chịu trách nhiệm tính góc bằng Jacobian. */
 const speed = $('#speed'), speedOut = $('#speedOut');
-speed.value = cfg.speed; speedOut.textContent = cfg.speed + '°/giây';
-speed.addEventListener('input', () => {
-  cfg.speed = Number(speed.value); speedOut.textContent = cfg.speed + '°/giây'; saveCfg();
-});
+function showSpeed(){
+  speedOut.textContent = cfg.speed + '%';
+  paintRange(speed);
+  showVector();
+}
+speed.value = cfg.speed;
+speed.oninput = () => {cfg.speed = Number(speed.value);showSpeed();saveCfg();};
+showSpeed();
+for(const p of pads){
+  const el = p.el;
+  const knob = $('.knob',el);
+  function move(e){
+    if(e.pointerId!==p.id) return;
+    const r = el.getBoundingClientRect();
+    let x=e.clientX-r.left-r.width/2;
+    let y=p===pads[0] ? e.clientY-r.top-r.height/2 : 0;
+    const max = (r.width-knob.offsetWidth)/2;
+    const radius = Math.max(max,Math.hypot(x,y));
+    p.x=x/radius;
+    p.y=-y/radius;
+    knob.style.transform=`translate(${p.x*max}px,${-p.y*max}px)`;
+    showVector();
+  }
+  el.onpointerdown = e => {
+    if(e.button!==0 || p.id!==null || !connected()) return;
+    if(pending || (!held() && (writing || now()<readyAt))){
+      feedback('Đợi lệnh trước hoàn tất rồi kéo lại.',true);return;
+    }
+    if(!held()){
+      if([0,1,2,4].some(i=>cfg.limits[i][0]>(i===0?0:45) || cfg.limits[i][1]<(i===0?180:135))){
+        feedback('Joystick có thể vượt giới hạn riêng trên web. Hãy dùng thanh trượt.',true);
+        return;
+      }
+      needsArm = true;
+      nextJoy = 0;
+      feedback('Điều khiển vận tốc · thả cần để dừng.');
+    }
+    el.setPointerCapture(e.pointerId);
+    p.id = e.pointerId;
+    el.classList.add('drag');
+    move(e);
+    pump();
+  };
+  el.onpointermove = move;
+  el.onpointerup = e => {
+    if(e.pointerId!==p.id) return;
+    p.x=p.y=0;
+    p.id=null;
+    knob.style.transform='';
+    el.classList.remove('drag');
+    showVector();
+    if(!held()){
+      resetPads();
+      command(NEUTRAL);
+      feedback('Đã thả cần. Bấm Đồng bộ góc để đọc lại trạng thái.');
+    }
+  };
+  el.onpointercancel = el.onlostpointercapture = e => {
+    if(e.pointerId===p.id) stop();
+  };
+}
+function cancelMotion(){
+  if(held() || pending || writing) stop();
+}
+window.addEventListener('blur',cancelMotion);
+window.addEventListener('pagehide',()=>{if(txChar) stop();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden && txChar) stop();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && txChar) stop();});
+$('#readouts').innerHTML=JOINTS.map((_,i)=>
+  `<div class="ro" data-ro="${i}"><b>J${i+1}</b><div class="n">—</div><small>PWM —</small></div>`
+).join('');
 
 /* ============ Cập nhật giao diện ============ */
 function refreshUI(i){
@@ -571,13 +726,13 @@ function refreshUI(i){
   const range = $(`#sliderList input[data-i="${i}"]`);
   if(range){ if(Number(range.value)!==a) range.value = a; paintRange(range); }
   const v = $(`[data-val="${i}"]`); if(v) v.innerHTML = a + '<span>°</span>';
-  const ro = $(`[data-ro="${i}"]`); if(ro) ro.textContent = a + '°';
-  const bar = $(`[data-bar="${i}"]`);
-  if(bar){ const [lo,hi]=cfg.limits[i]; bar.style.width = clamp((angles[i]-lo)/(hi-lo)*100,0,100) + '%'; }
+
 }
 
 /* ============ Chuyển trang ============ */
 function showPage(name){
+  if(held() || pending) stop();
+  if(name==='sliders' && !batch.checked && txChar && !pending) command('STATUS');
   if(!['sliders','joystick'].includes(name)) name='sliders';
   $$('.page').forEach(p => p.hidden = p.id !== 'page-'+name);
   $$('nav button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.page===name)));
@@ -599,7 +754,7 @@ preset.addEventListener('change', () => { const p = PRESETS[preset.value]; if(p)
   const m = Object.keys(PRESETS).find(k => PRESETS[k].service===svc.value.trim().toLowerCase() && PRESETS[k].char===chr.value.trim().toLowerCase());
   preset.value = m || 'custom';
 }));
-$('#btnSettings').addEventListener('click', () => { fillDialog(); dlg.showModal(); });
+$('#btnSettings').addEventListener('click', () => { cancelMotion(); fillDialog(); dlg.showModal(); });
 $('#dlgCancel').addEventListener('click', () => dlg.close());
 $('#dlgForm').addEventListener('submit', () => {
   const old = cfg.service + cfg.char;
@@ -612,15 +767,15 @@ $('#dlgForm').addEventListener('submit', () => {
   });
   saveCfg();
   angles.forEach((a,i) => { angles[i] = clamp(a, cfg.limits[i][0], cfg.limits[i][1]); });
-  buildSliders(); buildSticks();
+  buildSliders();
   if(txChar && old !== cfg.service + cfg.char) alert('UUID đã đổi. Hãy ngắt kết nối và kết nối lại để áp dụng.');
 });
 
 /* ============ Khởi động ============ */
 if(!navigator.bluetooth) $('#noBle').hidden = false;
-buildSliders(); buildSticks();
+buildSliders();
 showPage(location.hash.slice(1));
-requestAnimationFrame(tick);
+
 })();
 </script>
 </body>
