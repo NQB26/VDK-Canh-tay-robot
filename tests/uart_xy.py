@@ -140,6 +140,11 @@ def integration(binary):
         assert 'OK STOP' in result.stdout
         one = subprocess.run(cli+['--xy','260','-40'],capture_output=True,text=True,timeout=15)
         assert one.returncode == 0 and 'DONE X=' in one.stdout, (one.stdout,one.stderr)
+        # This move takes over 500 ms. It can only finish with regular KEEP frames.
+        long_move = subprocess.run(cli+['--xy','290','0'], capture_output=True,
+                                   text=True, timeout=15)
+        assert long_move.returncode == 0 and 'DONE X=' in long_move.stdout, (
+            long_move.stdout, long_move.stderr)
         print("PASS: laptop CLI <-> PTY <-> STM32 user code")
     finally:
         sim.terminate()

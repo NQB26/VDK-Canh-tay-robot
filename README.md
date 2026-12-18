@@ -1,8 +1,8 @@
-# Cánh tay robot STM32F411 điều khiển XY qua UART trên Ubuntu
+# Cánh tay robot STM32F411 điều khiển XY qua UART trên Windows và Ubuntu
 
 Nhánh `feature/uart-xy-ubuntu` tách từ `Bach`. Nhập hai tọa độ trên terminal. Laptop gửi một điểm đích qua USB–UART, STM32F411CEU6 tính góc J2, J3, J5 và điều khiển ba servo. Không cần ESP32, BLE, trình duyệt hay ROS 2. Bản điều khiển bằng điện thoại vẫn ở nhánh `Bach`.
 
-- [Chương trình Python 3](laptop/robot_xy.py) chỉ dùng thư viện chuẩn của Ubuntu.
+- [Chương trình Python 3](laptop/robot_xy.py) dùng [pySerial](laptop/requirements.txt) trên cả hai hệ điều hành.
 - [Firmware F411](RobotArm_6DOF/Core/Src/main.c) nhận và trả lời qua USART2 bằng ngắt.
 - [Mô hình động học phẳng](RobotArm_6DOF/Core/Inc/xy_kinematics.h) chứa chiều dài khâu và giới hạn khi chạy XY.
 
@@ -20,16 +20,33 @@ Giữ riêng nguồn động lực cho 3 MG996R và 3 MG90S, nối chung mass v�
 
 Mở [RobotArm_6DOF.uvprojx](RobotArm_6DOF/MDK-ARM/RobotArm_6DOF.uvprojx) trong Keil, chọn **Rebuild all target files** rồi nạp qua SWD. Các tệp HEX/AXF cũ trong thư mục MDK-ARM có từ nhánh gốc. Chỉ nạp kết quả vừa build. Project `RobotArm/` là bản F103 trước đây.
 
-## 2. Chạy trên Ubuntu
+## 2. Chạy chương trình trên laptop
 
-Trong thư mục gốc của repo, tìm cổng rồi thay `/dev/ttyUSB0` bằng tên thực tế.
+Mở terminal tại thư mục gốc của repo. Cài pySerial một lần cho môi trường Python đang dùng. Chạy `--list` để tìm CP2102 và thay tên cổng ví dụ bằng cổng thực tế. Đóng Serial Monitor trước khi kết nối. Nếu bo đã có firmware XY1 của nhánh này, bạn có thể dùng ngay mà không cần nạp lại.
+
+### Windows (PowerShell hoặc CMD)
+
+```powershell
+py -m pip install -r laptop/requirements.txt
+py laptop/robot_xy.py --list
+py laptop/robot_xy.py --port COM3
+```
+
+Nếu máy có Python 3 nhưng thiếu lệnh `py`, thay `py` bằng `python` trong cả ba dòng. Nếu chưa thấy cổng, kiểm tra **Device Manager → Ports (COM & LPT)** và cài [driver CP210x VCP của Silicon Labs](https://www.silabs.com/developer-tools/usb-to-uart-bridge-vcp-drivers) khi cần.
+
+### Ubuntu
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r laptop/requirements.txt
 python3 laptop/robot_xy.py --list
 python3 laptop/robot_xy.py --port /dev/ttyUSB0
 ```
 
-Chương trình cũng nhận `/dev/ttyACM0` hoặc đường dẫn ổn định trong `/dev/serial/by-id/`. Nếu báo thiếu quyền, kiểm tra `ls -l /dev/ttyUSB0`. Khi thiết bị thuộc nhóm dialout, chạy `sudo usermod -aG dialout "$USER"` rồi đăng xuất và đăng nhập lại. Tắt Serial Monitor nếu đang chiếm cổng.
+Chương trình cũng nhận `/dev/ttyACM0` hoặc đường dẫn ổn định trong `/dev/serial/by-id/`. Nếu báo thiếu quyền, kiểm tra `ls -l /dev/ttyUSB0`. Khi thiết bị thuộc nhóm dialout, chạy `sudo usermod -aG dialout "$USER"` rồi đăng xuất và đăng nhập lại. Khi mở terminal mới, chạy lại `source .venv/bin/activate`.
+
+### Nhập tọa độ trên cả hai hệ điều hành
 
 Python kiểm tra `PING` → `PONG XY1` rồi đọc `STATUS`. Sau reset, ví dụ phản hồi từ mô hình là
 
@@ -48,7 +65,11 @@ XY> 0 0
 ERR unreachable XY; holding
 ```
 
-Hoặc gửi một điểm rồi thoát bằng lệnh sau.
+Để gửi một điểm rồi thoát, thêm `--xy 255 70` vào lệnh kết nối của hệ điều hành tương ứng.
+
+```powershell
+py laptop/robot_xy.py --port COM3 --xy 255 70
+```
 
 ```bash
 python3 laptop/robot_xy.py --port /dev/ttyACM0 --xy 255 70
@@ -94,5 +115,7 @@ Cấu hình USART2 **115200 baud, 8N1**, không điều khiển luồng. Mỗi d
 Sau `OK MOVING`, Python tự gửi `KEEP` khoảng 120 ms/lần. Nếu 500 ms không có KEEP, STM32 dừng tăng góc và giữ PWM. Khi điều khiển từ chương trình khác cũng cần gửi KEEP, kể cả khi dùng lệnh góc hoặc CSV. Không gửi lệnh chuyển động mới trước DONE. Lỗi UART hoặc tràn bộ đệm có thể làm STM32 hủy lệnh và giữ tư thế.
 
 ## 5. Kiểm thử khi chưa có bo
+
+Dùng `py tests/test_robot_xy.py` trên Windows hoặc `python3 tests/test_robot_xy.py` trên Ubuntu để kiểm tra cổng COM giả lập và xử lý Ctrl+C.
 
 Từ thư mục gốc, chạy `python3 tests/uart_xy.py` trên Ubuntu có GCC. Bài thử biên dịch phần điều khiển C với HAL giả lập, kiểm tra 343 tư thế, giới hạn, lỗi PWM, STOP và timeout, rồi nối chương trình Python vào cổng giả lập `/dev/pts/*`. Thử nghiệm này không đo góc, độ chính xác, tải trọng hay an toàn cơ khí trên robot thật.

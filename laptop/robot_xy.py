@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Terminal điều khiển STM32F411 bằng USART2 trên Ubuntu, chỉ cần Python 3."""
+"""Terminal điều khiển STM32F411 qua USB–UART trên Windows và Ubuntu."""
 import argparse
-import fcntl
 import glob
 import math
-import os
 import re
-import select
 import sys
-import termios
 import time
-import tty
-from contextlib import contextmanager
+
+try:
+    from serial import Serial, SerialException
+    from serial.tools import list_ports
+except ImportError:
+    launcher = "py" if sys.platform == "win32" else "python3"
+    sys.exit(f"Thiếu pySerial. Chạy {launcher} -m pip install pyserial==3.5")
 
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
 
@@ -39,23 +40,20 @@ def command(text):
 
 
 class Link:
-    def __init__(self, fd):
-        self.fd = fd
+    def __init__(self, port):
+        self.port = port
         self.buffer = bytearray()
 
     def send(self, line):
         data = (line + "\n").encode("ascii")
-        if os.write(self.fd, data) != len(data):
+        if self.port.write(data) != len(data):
             raise OSError("Ghi UART không đủ byte.")
 
-    def read(self, timeout):
+    def read(self):
         if b"\n" not in self.buffer:
-            if not select.select([self.fd], [], [], max(0, timeout))[0]:
-                return None
-            chunk = os.read(self.fd, 512)
-            if not chunk:
-                raise OSError("Đã rút cáp UART.")
-            self.buffer.extend(chunk)
+            # A short read timeout lets KEEP run even while STM32 is silent.
+            count = min(self.port.in_waiting, 512) or 1
+            self.buffer.extend(self.port.read(count))
             if len(self.buffer) > 2048:
                 raise OSError("Phản hồi quá dài, kiểm tra baud.")
         if b"\n" not in self.buffer:
@@ -73,7 +71,7 @@ class Link:
             if moving and time.monotonic() >= next_keep:
                 self.send("KEEP")
                 next_keep = time.monotonic() + 0.12
-            reply = self.read(0.04)
+            reply = self.read()
             if not reply:
                 continue
             if reply.startswith("ERR "):
@@ -96,24 +94,21 @@ class Link:
         raise TimeoutError("STM32 không phản hồi đúng hạn. Kiểm tra cổng, dây và firmware XY1.")
 
 
-@contextmanager
 def uart(path):
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        original = termios.tcgetattr(fd)
-        try:
-            tty.setraw(fd, termios.TCSANOW)
-            attrs = termios.tcgetattr(fd)
-            attrs[2] &= ~(termios.CSTOPB | termios.CRTSCTS | termios.PARENB | termios.CSIZE)
-            attrs[2] |= termios.CLOCAL | termios.CREAD | termios.CS8
-            attrs[4] = attrs[5] = termios.B115200
-            termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)
-            yield Link(fd)
-        finally:
-            termios.tcsetattr(fd, termios.TCSANOW, original)
-    finally:
-        os.close(fd)
+    # pySerial defaults to 8N1, without software or hardware flow control.
+    return Serial(port=path, baudrate=115200, timeout=0.04, write_timeout=0.25,
+                  exclusive=True)
+
+
+def show_ports():
+    ports = {p.device: p.description for p in list_ports.comports()}
+    if sys.platform.startswith("linux"):
+        for path in glob.glob("/dev/serial/by-id/*"):
+            ports[path] = "USB–UART (by-id)"
+    if not ports:
+        print("Chưa thấy cổng nối tiếp.")
+    for path, description in sorted(ports.items()):
+        print(f"{path}  {description}")
 
 
 def control(link, xy):
@@ -149,31 +144,37 @@ def control(link, xy):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", "-p", help="Ví dụ /dev/ttyUSB0 hoặc /dev/ttyACM0")
+    parser.add_argument("--port", "-p", help="Ví dụ COM3, /dev/ttyUSB0 hoặc /dev/ttyACM0")
     parser.add_argument("--list", action="store_true", help="Liệt kê cổng nối tiếp")
     parser.add_argument("--xy", nargs=2, metavar=("X", "Y"), help="Đi đến một điểm (mm) rồi thoát")
     args = parser.parse_args()
     if args.list:
-        paths = [p for pat in ("/dev/serial/by-id/*", "/dev/ttyUSB*", "/dev/ttyACM*")
-                 for p in sorted(glob.glob(pat))]
-        print("\n".join(paths) or "Chưa thấy USB–UART.")
+        show_ports()
         return 0
     if args.xy and not all(re.fullmatch(NUMBER, v) for v in args.xy):
         parser.error("--xy yêu cầu đúng hai số đo bằng mm.")
     if not args.port:
-        parser.error("Chọn --port /dev/ttyUSB0 hoặc dùng --list để tìm cổng.")
+        parser.error("Dùng --list để tìm cổng rồi chọn --port COM3 hoặc --port /dev/ttyUSB0.")
     try:
-        with uart(args.port) as link:
-            return control(link, args.xy)
+        with uart(args.port) as port:
+            return control(Link(port), args.xy)
     except KeyboardInterrupt:
         print("\nĐã ngắt chương trình.")
         return 130
-    except PermissionError:
-        print("Không có quyền mở cổng. Kiểm tra nhóm dialout.", file=sys.stderr)
-    except (ValueError, OSError, termios.error) as exc:
+    except SerialException as exc:
+        print(f"Lỗi UART {args.port}: {exc}", file=sys.stderr)
+        print("Kiểm tra tên cổng, cáp và đóng ứng dụng khác đang dùng cổng.", file=sys.stderr)
+        if sys.platform.startswith("linux"):
+            print("Nếu thiếu quyền, kiểm tra nhóm dialout.", file=sys.stderr)
+    except (ValueError, OSError) as exc:
         print(f"Lỗi: {exc}", file=sys.stderr)
     return 1
 
 
 if __name__ == "__main__":
+    # Windows may otherwise use a legacy code page for redirected text.
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if not stream.isatty() and hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     sys.exit(main())
