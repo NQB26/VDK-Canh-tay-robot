@@ -37,8 +37,8 @@
 
 #define SERVO_COUNT             6U
 #define SERVO_NEUTRAL_DEG       90U
-#define SERVO_MIN_PULSE_US      500U
-#define SERVO_MAX_PULSE_US      2000U
+#define SERVO_MIN_PULSE_US      700U
+#define SERVO_MAX_PULSE_US      2300U
 #define SERVO_UPDATE_PERIOD_MS  20U
 #define BLUETOOTH_BAUDRATE      9600 /* HC-06 UART baud rate confirmed by the user. */
 #define BLUETOOTH_LINE_SIZE        80U
