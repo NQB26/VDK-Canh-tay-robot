@@ -383,14 +383,7 @@ static void ProcessCommand(char *line, uint32_t received)
     }
     uint8_t start[3], result[3];
     for (unsigned k=0; k<3; ++k)
-    {
       start[k] = servo_current_deg[planar[k]];
-      if (start[k] < XY_MIN_DEG || start[k] > XY_MAX_DEG)
-      {
-        Reply("ERR set J2/J3/J5 within 45..135 first\r\n");
-        return;
-      }
-    }
     if (!SolveXY(goal,start,result))
     {
       Reply("ERR unreachable XY; holding\r\n");

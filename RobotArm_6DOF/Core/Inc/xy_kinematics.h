@@ -9,8 +9,8 @@
 #define LINK1_MM 100.0f
 #define LINK2_MM 100.0f
 #define LINK3_MM  90.0f
-#define XY_MIN_DEG 45
-#define XY_MAX_DEG 135
+#define XY_MIN_DEG 0
+#define XY_MAX_DEG 180
 #define XY_TOL_MM 1.5f
 #define DEG_TO_RAD 0.01745329252f
 
@@ -38,7 +38,7 @@ static int SolveXY(Point goal, const uint8_t start[3], uint8_t out[3])
   if (!isfinite(goal.x) || !isfinite(goal.y) ||
       goal.x*goal.x + goal.y*goal.y > reach*reach) return 0;
   for (unsigned i = 0; i < 3; ++i)
-    if (start[i] < XY_MIN_DEG || start[i] > XY_MAX_DEG) return 0;
+    if (start[i] > XY_MAX_DEG) return 0;
 
   static Point axis[XY_MAX_DEG - XY_MIN_DEG + 1];
   static uint8_t initialized;

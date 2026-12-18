@@ -56,13 +56,13 @@ OK X=160.2 Y=230.9 mm J=90,135,120,90,60,90 PWM=0x00 IDLE
 
 **Kiểm tra chiều J3 trước khi chạy XY.** Đỡ cánh tay, tách tải và bảo đảm trục có khoảng trống để quay. Sau reset, thử riêng `J3 -1` rồi `J3 +1`, chờ `DONE` sau mỗi lệnh. Góc lệnh phải đi từ 120° xuống 119° rồi trở lại 120°. Xung trên PB0 tương ứng là 1233 → 1242 → 1233 µs. Lần bật PWM đầu tiên có thể gây chuyển động lớn hơn 1° nếu vị trí thực khác góc khởi tạo.
 
-Khi đã xác nhận chiều quay và khoảng trống cho cả ba khớp, có thể thử XY. Ở dấu nhắc `XY>`, nhập `255 70` hoặc `255,70` rồi nhấn Enter. Dùng dấu chấm cho phần thập phân. Chờ `DONE` trước khi nhập điểm tiếp theo. Ví dụ sau dùng tín hiệu mô phỏng khi bắt đầu từ góc mặc định.
+**Trước khi thử XY**, kiểm tra giới hạn cơ khí từng khớp theo từng bước nhỏ, không tải. J2, J3 và J5 có thể đi đến 0° hoặc 180° khi chạy XY. Cùng một tọa độ có thể cho tư thế khác so với bản trước. Ở dấu nhắc `XY>`, nhập `255 70` hoặc `255,70` rồi nhấn Enter. Dùng dấu chấm cho phần thập phân. Chờ `DONE` trước khi nhập điểm tiếp theo. Ví dụ sau dùng tín hiệu mô phỏng khi bắt đầu từ góc mặc định.
 
 ```text
 XY> 255 70
-DONE X=255.4 Y=69.9 mm J=90,128,75,90,47,90 PWM=0x16 IDLE
+DONE X=254.8 Y=70.4 mm J=90,116,100,90,33,90 PWM=0x16 IDLE
 XY> 260 40
-DONE X=259.9 Y=40.0 mm J=90,122,75,90,45,90 PWM=0x16 IDLE
+DONE X=259.9 Y=40.0 mm J=90,107,105,90,30,90 PWM=0x16 IDLE
 XY> 0 0
 ERR unreachable XY; holding
 ```
@@ -83,20 +83,20 @@ python3 laptop/robot_xy.py --port /dev/ttyACM0 --xy 255 70
 
 X và Y là **tọa độ tuyệt đối, đơn vị mm** trong mặt phẳng chuyển động của J2–J3–J5. Gốc tại tâm trục J2. Khi cả ba góc lệnh bằng 90°, ba khâu thẳng hàng theo +X. +Y theo chiều quay dương của mô hình. Phải đối chiếu với hướng lắp thật. Đây không phải bản đồ XY trên mặt bàn. J1 thay đổi hướng của cả mặt phẳng. Lệnh XY giữ nguyên góc và trạng thái bật/tắt của J1, J4 và J6.
 
-| Khớp | PWM | Góc lệnh sau reset | Lệnh XY |
-| --- | --- | ---: | --- |
-| J1 – Đế | PA6 / TIM3_CH1 | 90° | Giữ nguyên |
-| J2 – Vai | PA7 / TIM3_CH2 | 135° | 45–135° |
-| J3 – Khuỷu | PB0 / TIM3_CH3 | 120° | 45–135° |
-| J4 – Xoay cổ tay | PB1 / TIM3_CH4 | 90° | Giữ nguyên |
-| J5 – Gập cổ tay | PB6 / TIM4_CH1 | 60° | 45–135° |
-| J6 – Kẹp | PB7 / TIM4_CH2 | 90° | Giữ nguyên |
+| Khớp | PWM | Góc lệnh sau reset | Dải góc lệnh | Lệnh XY |
+| --- | --- | ---: | ---: | --- |
+| J1 – Đế | PA6 / TIM3_CH1 | 90° | 0–180° | Giữ nguyên |
+| J2 – Vai | PA7 / TIM3_CH2 | 135° | 0–180° | Tham gia |
+| J3 – Khuỷu | PB0 / TIM3_CH3 | 120° | 0–180° | Tham gia |
+| J4 – Xoay cổ tay | PB1 / TIM3_CH4 | 90° | 0–180° | Giữ nguyên |
+| J5 – Gập cổ tay | PB6 / TIM4_CH1 | 60° | 0–180° | Tham gia |
+| J6 – Kẹp | PB7 / TIM4_CH2 | 90° | 45–135° | Giữ nguyên |
 
 **J3 lắp ngược chiều.** Firmware dùng `180° − góc lệnh J3` khi ghi PWM cho TIM3_CH3. Mốc giữa là 90°. Góc khởi tạo J3 trong mô hình đã đổi từ 60° sang 120° để giữ nguyên xung đầu tiên của bản Windows/Ubuntu trước đây. Các lệnh XY, J3, CSV và phản hồi STATUS đều dùng góc khớp trong mô hình. Khi dùng lại bộ góc CSV cũ để tái tạo cùng tư thế vật lý, đổi riêng giá trị thứ ba thành `180 − giá trị cũ` một lần. Với lệnh mới, nhập trực tiếp góc mong muốn.
 
 Theo mô hình từ Bach, các khâu dài 100, 100 và 90 mm. Góc tương đối mỗi khâu là góc lệnh của khớp trừ 90°. Tọa độ đầu khâu cuối bằng tổng ba vectơ với góc lần lượt là q1, q1+q2 và q1+q2+q3. Khoảng cách đến gốc không quá 290 mm chỉ là điều kiện cần. Giới hạn khớp khiến nhiều điểm gần gốc không tới được.
 
-STM32 duyệt góc nguyên J2 và J3, tính hướng J5 gần nhất rồi kiểm tra sai số bằng động học thuận. Trong các nghiệm cách đích không quá 1,5 mm theo mô hình, chương trình cân nhắc cả sai số và quãng quay từ tư thế hiện tại. Nếu không tìm được nghiệm, firmware trả lỗi trước khi bật PWM. Nếu góc J2/J3/J5 đang ngoài miền XY do điều khiển riêng, cần chỉnh lại từng khớp trước.
+STM32 duyệt góc nguyên J2 và J3, tính hướng J5 gần nhất rồi kiểm tra sai số bằng động học thuận. Trong các nghiệm cách đích không quá 1,5 mm theo mô hình, chương trình cân nhắc cả sai số và quãng quay từ tư thế hiện tại. Nếu không tìm được nghiệm, firmware trả lỗi trước khi bật PWM. Có thể chuyển từ điều khiển từng khớp sang XY từ bất kỳ góc hợp lệ nào trong dải 0–180° của J2, J3 và J5.
 
 Ba khớp được nội suy theo góc để tới đích cùng lúc, tối đa 1° mỗi 50 ms. Đường đi của đầu tay có thể cong. Chương trình chưa phát hiện va chạm. PWM TIM3/TIM4 vẫn là 50 Hz, dải 700–2300 µs trên 0–180°. Mức PWM ban đầu tắt. Khi bật lần đầu, góc thật có thể khác góc khởi tạo và gây giật. Hãy kiểm tra xung khi chưa cấp nguồn động cơ, sau đó thử từng servo tách tải, đo chiều quay, góc gốc, chiều dài khâu và giới hạn cơ khí trước khi vận hành.
 
@@ -122,4 +122,4 @@ Sau `OK MOVING`, Python tự gửi `KEEP` khoảng 120 ms/lần. Nếu 500 ms kh
 
 Dùng `py tests/test_robot_xy.py` trên Windows hoặc `python3 tests/test_robot_xy.py` trên Ubuntu để kiểm tra cổng COM giả lập và xử lý Ctrl+C.
 
-Từ thư mục gốc, chạy `python3 tests/uart_xy.py` trên Ubuntu có GCC. Bài thử biên dịch phần điều khiển C với HAL giả lập, kiểm tra 343 tư thế, giới hạn, lỗi PWM, STOP và timeout, rồi nối chương trình Python vào cổng giả lập `/dev/pts/*`. Thử nghiệm này không đo góc, độ chính xác, tải trọng hay an toàn cơ khí trên robot thật.
+Từ thư mục gốc, chạy `python3 tests/uart_xy.py` trên Ubuntu có GCC. Bài thử biên dịch phần điều khiển C với HAL giả lập, kiểm tra 2.197 tư thế, giới hạn, lỗi PWM, STOP và timeout, rồi nối chương trình Python vào cổng giả lập `/dev/pts/*`. Thử nghiệm này không đo góc, độ chính xác, tải trọng hay an toàn cơ khí trên robot thật.

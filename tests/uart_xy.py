@@ -87,6 +87,33 @@ static void test_mounting(void){
   output[0]=0;
   puts("PASS: only J3 mirrored, initial PWM preserved, relative/absolute angles and STATUS");
 }
+static void finish_move(void){
+  for(int n=0;n<180 && motion.steps;n++){ticks+=50;feed("KEEP\n");}
+  assert(!motion.steps);
+}
+static void test_joint_limits(void){
+  feed("0,0,0,0,0,45\n");
+  finish_move();
+  for(int i=0;i<5;i++)assert(servo_current_deg[i]==0);
+  assert(servo_current_deg[5]==45);
+  feed("J2 -1\nJ6 44\n");
+  assert(!motion.steps);
+  feed("180,180,180,180,180,135\n");
+  finish_move();
+  for(int i=0;i<5;i++)assert(servo_current_deg[i]==180);
+  assert(servo_current_deg[5]==135 && mock_pulse[2]==700);
+  feed("J3 +1\nJ6 136\n");
+  assert(!motion.steps);
+
+  /* Start outside the old XY limits and reach a point requiring J2 < 45. */
+  feed("XY 0 -290\n");
+  assert(motion.steps);
+  finish_move();
+  Point p=ForwardXY(servo_current_deg[1],servo_current_deg[2],servo_current_deg[4]);
+  assert(servo_current_deg[1]<45 && hypotf(p.x,p.y+290)<=XY_TOL_MM);
+  assert(servo_current_deg[0]==180 && servo_current_deg[3]==180 && servo_current_deg[5]==135);
+  puts("PASS: J1-J5 0..180, J6 45..135, XY from full-range joint positions");
+}
 static void test(void){
   test_mounting();
   for(int i=0;i<6;i++)assert(!servo_enabled[i]);
@@ -123,18 +150,19 @@ static void test(void){
   for(int i=0;i<6;i++)assert(!servo_enabled[i]);
   feed("90,135,60,90,60,90\n");
   for(int i=0;i<6;i++)assert(servo_enabled[i]);
-  for(int n=0;n<180 && motion.steps;n++){ticks+=50;feed("KEEP\n");}
-  assert(!motion.steps && servo_current_deg[2]==60 && mock_pulse[2]==1767);
+  finish_move();
+  assert(servo_current_deg[2]==60 && mock_pulse[2]==1767);
   assert(mock_pulse[1]==1900 && mock_pulse[4]==1233);
+  test_joint_limits();
   uint8_t start[3]={135,120,60}, dest[3];
-  for(int a=45;a<=135;a+=15)for(int b=45;b<=135;b+=15)for(int c=45;c<=135;c+=15){
+  for(int a=0;a<=180;a+=15)for(int b=0;b<=180;b+=15)for(int c=0;c<=180;c+=15){
     Point goal=ForwardXY(a,b,c);
     if (!SolveXY(goal,start,dest)) {fprintf(stderr, "Failed %d %d %d at %.8f %.8f r2 %.8f\n",a,b,c,goal.x,goal.y,goal.x*goal.x+goal.y*goal.y); abort();}
     Point p=ForwardXY(dest[0],dest[1],dest[2]);
     assert(hypotf(p.x-goal.x,p.y-goal.y)<=XY_TOL_MM+0.001f);
-    for(int k=0;k<3;k++)assert(dest[k]>=45 && dest[k]<=135);
+    for(int k=0;k<3;k++)assert(dest[k]<=180);
   }
-  puts("PASS: 343 FK/IK poses, parser, PWM, STOP, KEEP timeout and rollover");
+  puts("PASS: 2197 FK/IK poses, parser, PWM, STOP, KEEP timeout and rollover");
 }
 int main(int argc,char **argv){
   if(argc==1){test();return 0;}
