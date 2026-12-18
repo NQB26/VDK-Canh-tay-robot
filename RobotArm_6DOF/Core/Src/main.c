@@ -23,7 +23,8 @@
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
+#include <stdlib.h>
+#include "xy_kinematics.h"
 
 /* USER CODE END Includes */
 
@@ -38,26 +39,10 @@
 #define SERVO_COUNT             6U
 #define SERVO_MIN_PULSE_US      700U
 #define SERVO_MAX_PULSE_US      2300U
-#define SERVO_UPDATE_PERIOD_MS  20U
-#define BLUETOOTH_BAUDRATE      9600 /* ESP32-C3 Serial1, 8N1. */
-#define BLUETOOTH_LINE_SIZE        80U
-#define SERIAL_LINE_SIZE           128U
-#define BT_TIMEOUT_MS              200U
-#define BT_PERIOD_MS               20U
-#define BT_DEADZONE                8
-
-/* Retained from the joystick/Jacobian source. Length unit: metre. */
-#define MAX_SERVO_SPEED_DPS        20.0f
-#define DEG_TO_RAD                 0.01745329252f
-#define RAD_TO_DEG                 57.29577951f
-#define CONTROL_DT                 (BT_PERIOD_MS * 0.001f)
-#define LINK1                      0.10f
-#define LINK2                      0.10f
-#define LINK3                      0.09f
-#define DAMPING                    0.02f
-#define MAX_X_SPEED                0.015f
-#define MAX_Y_SPEED                0.015f
-#define MAX_Z_TURN_SPEED_DPS       20.0f
+#define SERIAL_LINE_SIZE        128U
+#define FRAME_TIMEOUT_MS        200U
+#define LINK_TIMEOUT_MS         500U
+#define STEP_MS                 50U
 
 /* Servo mapping: J1=base yaw; J2/J3/J5=planar XY chain; J4=wrist; J6=gripper. */
 #define SERVO_BASE_YAW             0U
@@ -79,9 +64,7 @@ TIM_HandleTypeDef htim2;
 TIM_HandleTypeDef htim3;
 TIM_HandleTypeDef htim4;
 
-UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
-DMA_HandleTypeDef hdma_usart1_rx;
 DMA_HandleTypeDef hdma_usart2_rx;
 
 /* USER CODE BEGIN PV */
@@ -129,33 +112,16 @@ typedef struct
   uint16_t head, tail, active;
 } Transmitter;
 
-static Receiver bt_rx, pc_rx;
-static Transmitter bt_tx, pc_tx;
-static uint8_t bluetooth_rx_byte, serial_rx_byte;
+static Receiver pc_rx;
+static Transmitter pc_tx;
+static uint8_t serial_rx_byte;
 static const uint8_t planar[3] = {SERVO_XY_JOINT_1, SERVO_XY_JOINT_2, SERVO_XY_JOINT_3};
-
-/* Web joystick: J,x,y,turn,enable. */
-typedef struct
+static struct
 {
-  int8_t joy_x;
-  int8_t joy_y;
-  int8_t joy_turn;
-  uint8_t enable;
-  uint32_t last_rx_ms;
-} BluetoothCommand;
-
-static BluetoothCommand bluetoothCMD = {0};
-static uint8_t bluetooth_armed = 0U;
-static uint8_t joystick_control_initialized = 0U;
-/* Planar IK state is J2, J3, J5 (not consecutive servo indices). */
-static float servoX_angle[3] = {135.0f, 60.0f, 60.0f};
-static float base_yaw_angle = 90.0f;
-static const float direction[3] = {1.0f, 1.0f, 1.0f};
-static const float angle_offset[3] = {0.0f, 0.0f, 0.0f};
-static const float angle_min[3] = {45.0f, 45.0f, 45.0f};
-static const float angle_max[3] = {135.0f, 135.0f, 135.0f};
-static uint32_t last_bt_update_ms = 0U;
-static uint32_t servo_last_update = 0U;
+  uint8_t start[SERVO_COUNT];
+  uint8_t step, steps;
+  uint32_t last_step, last_keep;
+} motion;
 
 /* USER CODE END PV */
 
@@ -166,25 +132,9 @@ static void MX_DMA_Init(void);
 static void MX_TIM2_Init(void);
 static void MX_TIM3_Init(void);
 static void MX_TIM4_Init(void);
-static void MX_USART1_UART_Init(void);
 static void MX_USART2_UART_Init(void);
 /* USER CODE BEGIN PFP */
-
-static void Bluetooth_Send(const char *message);
-static void Bluetooth_ProcessRx(void);
 static void DiscardPending(void);
-static void Bluetooth_HandleCommand(char *line, uint32_t received);
-static void Serial_ProcessRx(void);
-static void Servo_Update(void);
-static void Servo_WriteAngle(uint8_t index, uint8_t angle);
-static uint8_t Servo_Enable(uint8_t index);
-static uint8_t Servo_SetAllTargets(const float angles[SERVO_COUNT]);
-static void Bluetooth_ParseJoystickCommand(char *data, uint32_t received);
-static void Bluetooth_Update20ms(void);
-static void UpdatePlanarAngles(float vx, float vy);
-static float clampf(float value, float min_value, float max_value);
-static void StopJoystickAndHold(void);
-
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -214,9 +164,31 @@ static void PumpTx(Transmitter *tx, UART_HandleTypeDef *uart)
     tx->active = n;
 }
 
-static void Bluetooth_Send(const char *message)
+static void Reply(const char *text)
 {
-  QueueReply(&bt_tx, message);
+  QueueReply(&pc_tx, text);
+}
+
+static void Hold(void)
+{
+  motion.steps = 0U;
+  memcpy(servo_target_deg, servo_current_deg, sizeof servo_target_deg);
+}
+
+static void Report(const char *prefix)
+{
+  const uint8_t *q = servo_current_deg;
+  Point tip = ForwardXY(q[1], q[2], q[4]);
+  long x = lroundf(tip.x*10), y = lroundf(tip.y*10);
+  unsigned mask = 0U;
+  for (unsigned i = 0; i < SERVO_COUNT; ++i) mask |= servo_enabled[i] << i;
+  char line[128];
+  snprintf(line, sizeof line,
+           "%s X=%s%ld.%ld Y=%s%ld.%ld mm J=%u,%u,%u,%u,%u,%u PWM=0x%02X %s\r\n",
+           prefix, x<0?"-":"", labs(x)/10, labs(x)%10, y<0?"-":"", labs(y)/10, labs(y)%10,
+           (unsigned)q[0], (unsigned)q[1], (unsigned)q[2], (unsigned)q[3],
+           (unsigned)q[4], (unsigned)q[5], mask, motion.steps ? "MOVING" : "IDLE");
+  Reply(line);
 }
 
 static void Servo_WriteAngle(uint8_t index, uint8_t angle)
@@ -254,8 +226,8 @@ static uint8_t EnableGroup(uint8_t mask)
         if ((started & (1U << j)) &&
             HAL_TIM_PWM_Stop(servo_timers[j], servo_channels[j]) == HAL_OK)
           servo_enabled[j] = 0U;
-      StopJoystickAndHold();
-      Bluetooth_Send("ERR PWM start failed\r\n");
+      Hold();
+      Reply("ERR PWM start failed\r\n");
       return 0U;
     }
     started |= (uint8_t)(1U << i);
@@ -263,434 +235,202 @@ static uint8_t EnableGroup(uint8_t mask)
   return 1U;
 }
 
+/* Interpolate all selected joints over the same number of 50 ms ticks.
+ * Unselected joints retain both their angle and PWM enable state. */
+static void StartMove(const uint8_t target[SERVO_COUNT], uint8_t mask, uint32_t received)
+{
+  uint8_t steps = 0;
+  for (unsigned i = 0; i < SERVO_COUNT; ++i)
+  {
+    if (target[i] < servo_min_deg[i] || target[i] > servo_max_deg[i])
+    {
+      Reply("ERR angle outside limits\r\n");
+      return;
+    }
+    int delta = abs((int)target[i] - servo_current_deg[i]);
+    if (delta > steps) steps = (uint8_t)delta;
+  }
+  /* A STOP or UART fault may have arrived during the inverse search. */
+  if (pc_rx.fault || pc_rx.head != pc_rx.tail ||
+      (uint32_t)(HAL_GetTick() - received) >= FRAME_TIMEOUT_MS)
+  {
+    Reply("ERR interrupted; retry\r\n");
+    return;
+  }
+  if (!EnableGroup(mask)) return;
+  memcpy(motion.start, servo_current_deg, SERVO_COUNT);
+  memcpy(servo_target_deg, target, SERVO_COUNT);
+  motion.step = 0;
+  motion.steps = steps;
+  motion.last_step = HAL_GetTick();
+  motion.last_keep = received;
+  if (steps) Reply("OK MOVING\r\n");
+  else Report("DONE");
+}
+
 static void Servo_Update(void)
 {
   uint32_t now = HAL_GetTick();
-  if ((uint32_t)(now - servo_last_update) < SERVO_UPDATE_PERIOD_MS)
+  if (!motion.steps) return;
+  if ((uint32_t)(now-motion.last_keep) >= LINK_TIMEOUT_MS)
+  {
+    Hold();
+    Reply("ERR UART timeout; holding\r\n");
     return;
-  servo_last_update = now;
-
-  for (uint8_t i = 0; i < SERVO_COUNT; i++)
+  }
+  if ((uint32_t)(now-motion.last_step) < STEP_MS) return;
+  motion.last_step = now;
+  ++motion.step;
+  for (unsigned i = 0; i < SERVO_COUNT; ++i)
   {
-    if (!servo_enabled[i] || servo_current_deg[i] == servo_target_deg[i])
-      continue;
-
-    if (servo_current_deg[i] < servo_target_deg[i])
-      servo_current_deg[i]++;
-    else
-      servo_current_deg[i]--;
-
-    Servo_WriteAngle(i, servo_current_deg[i]);
+    int delta = (int)servo_target_deg[i] - motion.start[i];
+    int offset = (abs(delta)*motion.step + motion.steps/2) / motion.steps;
+    uint8_t angle = (uint8_t)(motion.start[i] + (delta < 0 ? -offset : offset));
+    if (servo_enabled[i] && servo_current_deg[i] != angle)
+    {
+      servo_current_deg[i] = angle;
+      Servo_WriteAngle((uint8_t)i, angle);
+    }
+  }
+  if (motion.step == motion.steps)
+  {
+    Hold();
+    Report("DONE");
   }
 }
 
-static float clampf(float value, float min_value, float max_value)
-{
-  if (value < min_value) return min_value;
-  if (value > max_value) return max_value;
-  return value;
-}
-
-/*
- * Damped least squares for the J2/J3/J5 chain.
- * The three links move in one XY plane. servoX_angle contains relative servo
- * angles, with 90 degrees treated as the zero-angle reference.
- */
-static void UpdatePlanarAngles(float vx, float vy)
-{
-  float q[3];
-  float t1, t2, t3;
-  float sinx1, sinx2, sinx3;
-  float cosy1, cosy2, cosy3;
-  float JacobianX[3];
-  float JacobianY[3];
-  float dq[3] = {0.0f, 0.0f, 0.0f};
-  uint8_t fixed = 0U;
-
-  for (uint8_t i = 0U; i < 3U; i++)
-    q[i] = angle_offset[i] + direction[i] *
-           (servoX_angle[i] - 90.0f) * DEG_TO_RAD;
-
-  t1 = q[0];
-  t2 = q[0] + q[1];
-  t3 = q[0] + q[1] + q[2];
-
-  sinx1 = sinf(t1);
-  sinx2 = sinf(t2);
-  sinx3 = sinf(t3);
-  cosy1 = cosf(t1);
-  cosy2 = cosf(t2);
-  cosy3 = cosf(t3);
-
-  JacobianX[0] = -LINK1 * sinx1 - LINK2 * sinx2 - LINK3 * sinx3;
-  JacobianX[1] =                  - LINK2 * sinx2 - LINK3 * sinx3;
-  JacobianX[2] =                                   - LINK3 * sinx3;
-
-  JacobianY[0] = LINK1 * cosy1 + LINK2 * cosy2 + LINK3 * cosy3;
-  JacobianY[1] =                 LINK2 * cosy2 + LINK3 * cosy3;
-  JacobianY[2] =                                  LINK3 * cosy3;
-
-  /* Solve both rows even when one requested velocity is zero.
-   * If a joint is at a stop, re-solve with its outward motion excluded. */
-  for (uint8_t pass = 0; pass < 3; ++pass)
-  {
-    float A = DAMPING * DAMPING, B = 0.0f, C = DAMPING * DAMPING;
-    for (uint8_t i = 0; i < 3; ++i)
-    {
-      if (fixed & (1U << i)) continue;
-      A += JacobianX[i] * JacobianX[i];
-      B += JacobianX[i] * JacobianY[i];
-      C += JacobianY[i] * JacobianY[i];
-    }
-    float det = A*C - B*B;
-    if (det <= 1.0e-8f) return;
-    float ux = (C*vx - B*vy) / det;
-    float uy = (A*vy - B*vx) / det;
-    uint8_t before = fixed;
-    for (uint8_t i = 0; i < 3; ++i)
-    {
-      if (fixed & (1U << i)) continue;
-      dq[i] = (JacobianX[i]*ux + JacobianY[i]*uy) * RAD_TO_DEG * direction[i];
-      if ((servoX_angle[i] <= angle_min[i] && dq[i] < 0.0f) ||
-          (servoX_angle[i] >= angle_max[i] && dq[i] > 0.0f))
-      {
-        fixed |= (uint8_t)(1U << i);
-        dq[i] = 0.0f;
-      }
-    }
-    if (before == fixed) break;
-  }
-
-  /* A common speed scale preserves the computed direction. */
-  float peak = MAX_SERVO_SPEED_DPS;
-  for (uint8_t i = 0; i < 3; ++i)
-    if (fabsf(dq[i]) > peak) peak = fabsf(dq[i]);
-  for (uint8_t i = 0; i < 3; ++i)
-    servoX_angle[i] = clampf(servoX_angle[i] + dq[i] * (MAX_SERVO_SPEED_DPS / peak) * CONTROL_DT,
-                              angle_min[i], angle_max[i]);
-}
-
-static void StopJoystickAndHold(void)
-{
-  bluetooth_armed = 0U;
-  bluetoothCMD.joy_x = 0;
-  bluetoothCMD.joy_y = 0;
-  bluetoothCMD.joy_turn = 0;
-  bluetoothCMD.enable = 0U;
-
-  for (uint8_t i = 0U; i < SERVO_COUNT; i++)
-    servo_target_deg[i] = servo_current_deg[i];
-
-  joystick_control_initialized = 0U;
-}
-
-static uint8_t JoystickExpired(uint32_t now)
-{
-  if (!bluetooth_armed || (uint32_t)(now - bluetoothCMD.last_rx_ms) < BT_TIMEOUT_MS)
-    return 0U;
-  uint8_t moving = bluetoothCMD.enable;
-  StopJoystickAndHold();
-  if (moving) Bluetooth_Send("ERR joystick timeout; release and retry\r\n");
-  return 1U;
-}
-
-/* Bound the magnitude during parsing, before a long number can overflow. */
-static uint8_t ParseAxis(const char **cursor, int8_t *axis)
+/* Numbers are immediately range checked before any conversion to integers. */
+static int Number(const char **cursor, float *value)
 {
   const char *p = *cursor;
-  int sign = 1, v = 0;
-  if (*p == '-' || *p == '+') sign = (*p++ == '-') ? -1 : 1;
-  if (*p < '0' || *p > '9') return 0U;
-  do {
-    v = 10*v + (*p++ - '0');
-    if (v > 100) return 0U;
-  } while (*p >= '0' && *p <= '9');
-  if (*p++ != ',') return 0U;
-  *cursor = p;
-  *axis = (int8_t)((v < BT_DEADZONE) ? 0 : sign*v);
-  return 1U;
+  while (*p == ' ') ++p;
+  char *end;
+  float v = strtof(p, &end);
+  if (p == end || !isfinite(v)) return 0;
+  *cursor = end;
+  *value = v;
+  return 1;
 }
 
-static void Bluetooth_ParseJoystickCommand(char *data, uint32_t received)
+static void ProcessCommand(char *line, uint32_t received)
 {
-  const char *p = data + 2;
-  int8_t x, y, turn;
-  if (!ParseAxis(&p, &x) || !ParseAxis(&p, &y) || !ParseAxis(&p, &turn) ||
-      (*p != '0' && *p != '1') || p[1] != '\0')
-  {
-    StopJoystickAndHold();
-    Bluetooth_Send("ERR joystick format/range\r\n");
-    return;
-  }
-  if ((uint32_t)(HAL_GetTick() - received) >= BT_TIMEOUT_MS)
-  {
-    StopJoystickAndHold();
-    return;
-  }
-  if (*p == '0')
-  {
-    StopJoystickAndHold();
-    bluetooth_armed = (uint8_t)(!x && !y && !turn);
-  }
-  else
-  {
-    JoystickExpired(received);
-    if (!bluetooth_armed) return;
-    bluetoothCMD.enable = 1U;
-    bluetoothCMD.joy_x = x;
-    bluetoothCMD.joy_y = y;
-    bluetoothCMD.joy_turn = turn;
-  }
-  bluetoothCMD.last_rx_ms = received;
-}
+  while (*line == ' ') ++line;
+  size_t n = strlen(line);
+  while (n && line[n-1] == ' ') line[--n] = 0;
+  if (!n) return;
 
-static void Bluetooth_Update20ms(void)
-{
-  if (JoystickExpired(HAL_GetTick()) || !bluetoothCMD.enable) return;
-  uint8_t need_xy = (bluetoothCMD.joy_x || bluetoothCMD.joy_y);
-  uint8_t need_yaw = (bluetoothCMD.joy_turn != 0);
-  uint8_t mask = need_yaw ? (1U << SERVO_BASE_YAW) : 0U;
-
-  if (need_xy)
-  {
-    for (uint8_t k = 0; k < 3; ++k)
-    {
-      uint8_t i = planar[k];
-      if (servo_current_deg[i] < angle_min[k] || servo_current_deg[i] > angle_max[k])
-      {
-        StopJoystickAndHold();
-        Bluetooth_Send("ERR set J2/J3/J5 within 45..135 deg before XY motion\r\n");
-        return;
-      }
-      mask |= (uint8_t)(1U << i);
-    }
-  }
-  if (!EnableGroup(mask)) return;
-
-  /* Releasing one pad must not stop the other or leave a pending step. */
-  if (!joystick_control_initialized || !need_xy)
-    for (uint8_t k = 0; k < 3; ++k)
-      servoX_angle[k] = (float)servo_current_deg[planar[k]];
-  if (!joystick_control_initialized || !need_yaw)
-    base_yaw_angle = (float)servo_current_deg[SERVO_BASE_YAW];
-  joystick_control_initialized = 1U;
-
-  if (need_xy)
-    UpdatePlanarAngles(bluetoothCMD.joy_x * (MAX_X_SPEED / 100.0f),
-                       bluetoothCMD.joy_y * (MAX_Y_SPEED / 100.0f));
-  for (uint8_t k = 0; k < 3; ++k)
-    servo_target_deg[planar[k]] = (uint8_t)lroundf(servoX_angle[k]);
-
-  float rate = bluetoothCMD.joy_turn * (MAX_Z_TURN_SPEED_DPS / 100.0f);
-  base_yaw_angle = clampf(base_yaw_angle + rate * CONTROL_DT,
-                          servo_min_deg[SERVO_BASE_YAW], servo_max_deg[SERVO_BASE_YAW]);
-  servo_target_deg[SERVO_BASE_YAW] = (uint8_t)lroundf(base_yaw_angle);
-}
-
-/* Validate the complete pose before enabling any channel. */
-static uint8_t Servo_SetAllTargets(const float angles[SERVO_COUNT])
-{
-  uint8_t new_targets[SERVO_COUNT];
-
-  for (uint8_t i = 0U; i < SERVO_COUNT; i++)
-  {
-    if (!isfinite(angles[i]) ||
-        angles[i] < (float)servo_min_deg[i] ||
-        angles[i] > (float)servo_max_deg[i])
-      return 0U;
-    new_targets[i] = (uint8_t)lroundf(angles[i]);
-  }
-
-  if (!EnableGroup((1U << SERVO_COUNT) - 1U)) return 0U;
-  StopJoystickAndHold();
-  for (uint8_t i = 0U; i < SERVO_COUNT; i++)
-    servo_target_deg[i] = new_targets[i];
-
-  return 1U;
-}
-
-static char *SkipSpaces(char *s)
-{
-  while (*s == ' ' || *s == '\t')
-    s++;
-  return s;
-}
-
-static uint8_t IsEnd(const char *s)
-{
-  return *s == '\0';
-}
-
-static void Bluetooth_HandleCommand(char *line, uint32_t received)
-{
-  char reply[96];
-  char *p = SkipSpaces(line);
-  size_t len = strlen(p);
-
-  while (len > 0U && (p[len - 1U] == ' ' || p[len - 1U] == '\t'))
-    p[--len] = '\0';
-  if (len == 0U)
-    return;
-
-  /* Joystick stream: J,x,y,turn,enable. Do not ACK every high-rate packet. */
-  if ((p[0] == 'J' || p[0] == 'j') && p[1] == ',')
-  {
-    Bluetooth_ParseJoystickCommand(p, received);
-    return;
-  }
-
-  if (strcmp(p, "HELP") == 0 || strcmp(p, "help") == 0)
-  {
-    Bluetooth_Send("Joystick: J,x,y,turn,enable (-100..100)\r\n");
-    Bluetooth_Send("Release first: J,0,0,0,0 then enable=1\r\n");
-    Bluetooth_Send("XY=planar Jacobian on J2/J3/J5; turn=J1 base yaw\r\n");
-    Bluetooth_Send("J4 controls wrist; J6 controls gripper\r\n");
-    Bluetooth_Send("J1 90 / J1 +10 / J1 -10 : single joint\r\n");
-    Bluetooth_Send("STATUS | STOP | OFF 1 | OFF ALL | PING\r\n");
-    Bluetooth_Send("CSV: 6 angles on BLE/USART1 or USART2 (115200)\r\n");
-    return;
-  }
-
-  if (strcmp(p, "PING") == 0 || strcmp(p, "ping") == 0)
-  {
-    Bluetooth_Send("PONG\r\n");
-    return;
-  }
-
-  if (strcmp(p, "STOP") == 0 || strcmp(p, "stop") == 0)
+  if (!strcmp(line,"STOP"))
   {
     DiscardPending();
-    StopJoystickAndHold();
-    Bluetooth_Send("OK STOP (holding current position)\r\n");
+    Hold();
+    Report("OK STOP");
     return;
   }
-
-  if (strcmp(p, "STATUS") == 0 || strcmp(p, "status") == 0)
+  if (!strncmp(line,"OFF ",4))
   {
-    for (uint8_t i = 0U; i < SERVO_COUNT; i++)
+    int all = !strcmp(line+4,"ALL");
+    if (!all && !(n == 5 && line[4] >= '1' && line[4] <= '6'))
     {
-      snprintf(reply, sizeof(reply), "J%u: %u -> %u, %s\r\n",
-               (unsigned)(i + 1U), (unsigned)servo_current_deg[i],
-               (unsigned)servo_target_deg[i], servo_enabled[i] ? "ON" : "OFF");
-      Bluetooth_Send(reply);
-    }
-    return;
-  }
-
-  if (strncmp(p, "OFF ", 4U) == 0 || strncmp(p, "off ", 4U) == 0)
-  {
-    char *arg = SkipSpaces(p + 4);
-    uint8_t all = (strcmp(arg, "ALL") == 0 || strcmp(arg, "all") == 0);
-    if (!all && !(arg[0] >= '1' && arg[0] <= '6' && arg[1] == '\0'))
-    {
-      Bluetooth_Send("ERR use OFF 1..6 or OFF ALL\r\n");
+      Reply("ERR OFF 1..6 or OFF ALL\r\n");
       return;
     }
     DiscardPending();
-    StopJoystickAndHold();
-    /* OFF cannot physically return a joint to 90 degrees. Preserve its last
-     * command as the starting point for the next enable. */
-    uint8_t failed = 0U;
-    for (uint8_t i = 0U; i < SERVO_COUNT; ++i)
+    Hold();
+    int failed = 0;
+    for (int i = 0; i < (int)SERVO_COUNT; ++i)
     {
-      if (!servo_enabled[i] || (!all && i != (uint8_t)(arg[0] - '1'))) continue;
-      if (HAL_TIM_PWM_Stop(servo_timers[i], servo_channels[i]) == HAL_OK)
+      if (!servo_enabled[i] || (!all && i != line[4]-'1')) continue;
+      if (HAL_TIM_PWM_Stop(servo_timers[i],servo_channels[i]) == HAL_OK)
         servo_enabled[i] = 0U;
-      else
-        failed = 1U;
+      else failed = 1;
     }
-    if (failed)
-      Bluetooth_Send("ERR PWM stop failed; check STATUS\r\n");
-    else if (all)
-      Bluetooth_Send("OK OFF ALL (no holding torque)\r\n");
-    else
-    {
-      snprintf(reply, sizeof(reply), "OK J%c OFF (no holding torque)\r\n", arg[0]);
-      Bluetooth_Send(reply);
-    }
+    Report(failed ? "ERR PWM stop" : "OK OFF");
     return;
   }
-
-  /* Optional six-angle CSV command over Bluetooth as well as USART2. */
+  if (!strcmp(line,"KEEP"))
   {
-    float angles[SERVO_COUNT];
-    int used = 0;
-    if (sscanf(p, "%f,%f,%f,%f,%f,%f %n",
-               &angles[0], &angles[1], &angles[2],
-               &angles[3], &angles[4], &angles[5], &used) == 6 &&
-        used > 0 && p[used] == '\0')
-    {
-      if (Servo_SetAllTargets(angles))
-        Bluetooth_Send("OK six joint targets accepted\r\n");
-      else
-        Bluetooth_Send("ERR six-angle command rejected\r\n");
-      return;
-    }
+    if (motion.steps && (uint32_t)(received-motion.last_keep) < LINK_TIMEOUT_MS)
+      motion.last_keep = received;
+    return;
   }
-
-  /* A direct joint command overrides joystick and CSV motion. */
-  if ((p[0] == 'J' || p[0] == 'j') &&
-      p[1] >= '1' && p[1] <= '6' &&
-      (p[2] == ' ' || p[2] == '\t'))
+  if (!strcmp(line,"PING")) { Reply("PONG XY1\r\n"); return; }
+  if (!strcmp(line,"STATUS")) { Report("OK"); return; }
+  if (!strcmp(line,"HELP"))
   {
-    uint8_t i = (uint8_t)(p[1] - '1');
-    char *value_text = SkipSpaces(p + 3);
-    int sign = 1;
-    uint8_t relative = 0U;
+    Reply("OK XY x_mm y_mm | J1 90 | J6 +5 | a,b,c,d,e,f | STATUS | STOP | OFF 1..6/ALL | KEEP\r\n");
+    return;
+  }
+  if (motion.steps) { Reply("ERR busy; STOP first\r\n"); return; }
 
-    if (*value_text == '+' || *value_text == '-')
+  uint8_t target[SERVO_COUNT];
+  memcpy(target, servo_current_deg, sizeof target);
+  if (!strncmp(line, "XY ", 3))
+  {
+    const char *p = line+3;
+    Point goal;
+    if (!Number(&p,&goal.x) || *p != ' ' || !Number(&p,&goal.y) || *p)
     {
-      relative = 1U;
-      if (*value_text == '-') sign = -1;
-      value_text++;
-    }
-    if (*value_text < '0' || *value_text > '9')
-    {
-      Bluetooth_Send("ERR missing angle\r\n");
+      Reply("ERR XY x_mm y_mm\r\n");
       return;
     }
-
-    int value = 0;
-    while (*value_text >= '0' && *value_text <= '9')
+    uint8_t start[3], result[3];
+    for (unsigned k=0; k<3; ++k)
     {
-      value = value * 10 + (*value_text++ - '0');
-      if (value > 180)
+      start[k] = servo_current_deg[planar[k]];
+      if (start[k] < XY_MIN_DEG || start[k] > XY_MAX_DEG)
       {
-        Bluetooth_Send("ERR angle magnitude must be 0..180\r\n");
+        Reply("ERR set J2/J3/J5 within 45..135 first\r\n");
         return;
       }
     }
-    if (!IsEnd(SkipSpaces(value_text)))
+    if (!SolveXY(goal,start,result))
     {
-      Bluetooth_Send("ERR invalid angle text\r\n");
+      Reply("ERR unreachable XY; holding\r\n");
       return;
     }
-
-    int target = relative ? (int)servo_target_deg[i] + sign * value : value;
-    if (target < (int)servo_min_deg[i] || target > (int)servo_max_deg[i])
+    uint8_t mask = 0U;
+    for (unsigned k=0; k<3; ++k)
     {
-      snprintf(reply, sizeof(reply), "ERR J%u allowed range %u..%u deg\r\n",
-               (unsigned)(i + 1U), (unsigned)servo_min_deg[i],
-               (unsigned)servo_max_deg[i]);
-      Bluetooth_Send(reply);
+      target[planar[k]] = result[k];
+      mask |= (uint8_t)(1U << planar[k]);
+    }
+    StartMove(target,mask,received);
+    return;
+  }
+  if (line[0]=='J' && line[1]>='1' && line[1]<='6' && line[2]==' ')
+  {
+    unsigned i = (unsigned)(line[1]-'1');
+    const char *p = line+3;
+    while (*p==' ') ++p;
+    int relative = *p=='+' || *p=='-';
+    float v;
+    if (!Number(&p,&v) || *p) { Reply("ERR joint format\r\n"); return; }
+    if (relative) v += servo_current_deg[i];
+    if (v < servo_min_deg[i] || v > servo_max_deg[i])
+    {
+      Reply("ERR joint range\r\n");
       return;
     }
-
-    StopJoystickAndHold();
-    if (!Servo_Enable(i))
-    {
-      Bluetooth_Send("ERR PWM start failed\r\n");
-      return;
-    }
-    servo_target_deg[i] = (uint8_t)target;
-
-    snprintf(reply, sizeof(reply), "OK J%u target=%u deg\r\n",
-             (unsigned)(i + 1U), (unsigned)target);
-    Bluetooth_Send(reply);
+    target[i] = (uint8_t)lroundf(v);
+    StartMove(target,(uint8_t)(1U << i),received);
     return;
   }
 
-  Bluetooth_Send("ERR unknown command; send HELP\r\n");
+  /* Preserve the original USART2 six-angle CSV interface. */
+  const char *p = line;
+  for (unsigned i = 0; i < SERVO_COUNT; ++i)
+  {
+    float v;
+    if (!Number(&p,&v) || v < servo_min_deg[i] || v > servo_max_deg[i] ||
+        (i+1 < SERVO_COUNT ? *p!=',' : *p!='\0'))
+    {
+      Reply("ERR invalid command or joint range\r\n");
+      return;
+    }
+    target[i] = (uint8_t)lroundf(v);
+    if (*p) ++p;
+  }
+  StartMove(target,(1U<<SERVO_COUNT)-1U,received);
 }
 
 /* Only the ISR writes the unfinished slot. Bad bytes invalidate the entire
@@ -699,7 +439,7 @@ static void ReceiveByte(Receiver *rx, uint8_t ch, uint8_t capacity)
 {
   uint32_t now = HAL_GetTick();
   Frame *frame = &rx->slots[rx->head];
-  if (rx->length && (uint32_t)(now - rx->last_byte) >= BT_TIMEOUT_MS)
+  if (rx->length && (uint32_t)(now - rx->last_byte) >= FRAME_TIMEOUT_MS)
     rx->discard = 1U;
   rx->last_byte = now;
   if (ch == '\r' || ch == '\n')
@@ -725,9 +465,7 @@ static void ReceiveByte(Receiver *rx, uint8_t ch, uint8_t capacity)
 static void DiscardPending(void)
 {
   __disable_irq();
-  bt_rx.tail = bt_rx.head;
   pc_rx.tail = pc_rx.head;
-  if (bt_rx.length) bt_rx.discard = 1U;
   if (pc_rx.length) pc_rx.discard = 1U;
   __enable_irq();
 }
@@ -738,8 +476,8 @@ static uint8_t TakeFrame(Receiver *rx, Frame *out)
   {
     rx->fault = 0U;
     DiscardPending();
-    StopJoystickAndHold();
-    QueueReply(rx == &bt_rx ? &bt_tx : &pc_tx, "ERR UART frame lost; holding\r\n");
+    Hold();
+    QueueReply(&pc_tx, "ERR UART frame lost; holding\r\n");
     return 0U;
   }
   if (rx->tail == rx->head) return 0U;
@@ -747,63 +485,41 @@ static uint8_t TakeFrame(Receiver *rx, Frame *out)
   *out = rx->slots[rx->tail];
   rx->tail = (rx->tail + 1U) % RX_SLOTS;
   __enable_irq();
-  if ((uint32_t)(HAL_GetTick() - out->received) >= BT_TIMEOUT_MS)
+  if ((uint32_t)(HAL_GetTick() - out->received) >= FRAME_TIMEOUT_MS)
   {
     DiscardPending();
-    StopJoystickAndHold();
-    QueueReply(rx == &bt_rx ? &bt_tx : &pc_tx, "ERR stale command; holding\r\n");
+    Hold();
+    QueueReply(&pc_tx, "ERR stale command; holding\r\n");
     return 0U;
   }
   return 1U;
 }
 
-static void Bluetooth_ProcessRx(void)
-{
-  Frame frame;
-  for (uint8_t n = 0; n < RX_SLOTS && TakeFrame(&bt_rx, &frame); ++n)
-    Bluetooth_HandleCommand(frame.data, frame.received);
-}
-
 static void Serial_ProcessRx(void)
 {
   Frame frame;
-  float angles[SERVO_COUNT];
-  int used = 0;
-  if (!TakeFrame(&pc_rx, &frame)) return;
-  if (sscanf(frame.data, "%f,%f,%f,%f,%f,%f %n",
-             &angles[0], &angles[1], &angles[2],
-             &angles[3], &angles[4], &angles[5], &used) == 6 &&
-      used > 0 && frame.data[used] == '\0' && Servo_SetAllTargets(angles))
-    QueueReply(&pc_tx, "OK six targets accepted\r\n");
-  else
-    QueueReply(&pc_tx, "ERR six-angle command rejected\r\n");
+  for (uint8_t n=0; n<RX_SLOTS && TakeFrame(&pc_rx,&frame); ++n)
+    ProcessCommand(frame.data,frame.received);
 }
 
-static void RestartRx(UART_HandleTypeDef *uart)
+static void RestartRx(void)
 {
-  uint8_t *byte = uart == &huart1 ? &bluetooth_rx_byte : &serial_rx_byte;
-  if (HAL_UART_Receive_IT(uart, byte, 1U) != HAL_OK)
-    (uart == &huart1 ? &bt_rx : &pc_rx)->fault = 1U;
+  if (HAL_UART_Receive_IT(&huart2, &serial_rx_byte, 1U) != HAL_OK)
+    pc_rx.fault = 1U;
 }
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
 {
-  if (uart != &huart1 && uart != &huart2) return;
-  if (uart->ErrorCode != HAL_UART_ERROR_NONE)
-    return; /* HAL_UART_IRQHandler invokes the error callback next. */
-  if (uart == &huart1)
-    ReceiveByte(&bt_rx, bluetooth_rx_byte, BLUETOOTH_LINE_SIZE);
-  else
-    ReceiveByte(&pc_rx, serial_rx_byte, SERIAL_LINE_SIZE);
-  RestartRx(uart);
+  if (uart != &huart2 || uart->ErrorCode != HAL_UART_ERROR_NONE) return;
+  ReceiveByte(&pc_rx, serial_rx_byte, SERIAL_LINE_SIZE);
+  RestartRx();
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart)
 {
-  if (uart != &huart1 && uart != &huart2) return;
-  Receiver *rx = uart == &huart1 ? &bt_rx : &pc_rx;
-  rx->fault = rx->discard = 1U;
-  if (uart->RxState == HAL_UART_STATE_READY) RestartRx(uart);
+  if (uart != &huart2) return;
+  pc_rx.fault = pc_rx.discard = 1U;
+  if (uart->RxState == HAL_UART_STATE_READY) RestartRx();
 }
 
 /* USER CODE END 0 */
@@ -841,19 +557,11 @@ int main(void)
   MX_TIM2_Init();
   MX_TIM3_Init();
   MX_TIM4_Init();
-  MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-  /* Do not start PWM at boot; enable each output when its first command arrives. */
-  servo_last_update = HAL_GetTick();
-  last_bt_update_ms = servo_last_update;
-
-  if (HAL_UART_Receive_IT(&huart1, &bluetooth_rx_byte, 1U) != HAL_OK)
-    Error_Handler();
+  /* No PWM at boot. Only a valid motion command enables the selected joints. */
   if (HAL_UART_Receive_IT(&huart2, &serial_rx_byte, 1U) != HAL_OK)
     Error_Handler();
-
-  Bluetooth_Send("RobotArm ready. ESP32-C3 joystick J,x,y,turn,enable; HELP for details\r\n");
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -863,19 +571,8 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-
-    Bluetooth_ProcessRx();
     Serial_ProcessRx();
-
-    uint32_t now = HAL_GetTick();
-    if ((uint32_t)(now - last_bt_update_ms) >= BT_PERIOD_MS)
-    {
-      last_bt_update_ms = now;
-      Bluetooth_Update20ms();
-    }
-
     Servo_Update();
-    PumpTx(&bt_tx, &huart1);
     PumpTx(&pc_tx, &huart2);
   }
   /* USER CODE END 3 */
@@ -1087,39 +784,6 @@ static void MX_TIM4_Init(void)
 }
 
 /**
-  * @brief USART1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_USART1_UART_Init(void)
-{
-
-  /* USER CODE BEGIN USART1_Init 0 */
-
-  /* USER CODE END USART1_Init 0 */
-
-  /* USER CODE BEGIN USART1_Init 1 */
-
-  /* USER CODE END USART1_Init 1 */
-  huart1.Instance = USART1;
-  huart1.Init.BaudRate = BLUETOOTH_BAUDRATE;
-  huart1.Init.WordLength = UART_WORDLENGTH_8B;
-  huart1.Init.StopBits = UART_STOPBITS_1;
-  huart1.Init.Parity = UART_PARITY_NONE;
-  huart1.Init.Mode = UART_MODE_TX_RX;
-  huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart1.Init.OverSampling = UART_OVERSAMPLING_16;
-  if (HAL_UART_Init(&huart1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN USART1_Init 2 */
-
-  /* USER CODE END USART1_Init 2 */
-
-}
-
-/**
   * @brief USART2 Initialization Function
   * @param None
   * @retval None
@@ -1160,15 +824,11 @@ static void MX_DMA_Init(void)
 
   /* DMA controller clock enable */
   __HAL_RCC_DMA1_CLK_ENABLE();
-  __HAL_RCC_DMA2_CLK_ENABLE();
 
   /* DMA interrupt init */
   /* DMA1_Stream5_IRQn interrupt configuration */
   HAL_NVIC_SetPriority(DMA1_Stream5_IRQn, 0, 0);
   HAL_NVIC_EnableIRQ(DMA1_Stream5_IRQn);
-  /* DMA2_Stream2_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA2_Stream2_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA2_Stream2_IRQn);
 
 }
 

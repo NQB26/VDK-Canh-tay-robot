@@ -71,10 +71,6 @@ void Error_Handler(void);
 #define SERVO_3_GPIO_Port GPIOB
 #define SERVO_4_Pin GPIO_PIN_1
 #define SERVO_4_GPIO_Port GPIOB
-#define BLE_TX_Pin GPIO_PIN_9
-#define BLE_TX_GPIO_Port GPIOA
-#define BLE_RX_Pin GPIO_PIN_10
-#define BLE_RX_GPIO_Port GPIOA
 #define SERVO_5_Pin GPIO_PIN_6
 #define SERVO_5_GPIO_Port GPIOB
 #define SERVO_6_Pin GPIO_PIN_7
