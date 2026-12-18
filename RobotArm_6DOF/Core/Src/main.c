@@ -75,7 +75,7 @@ static const uint32_t servo_channels[SERVO_COUNT] = {
 static const uint8_t servo_min_deg[SERVO_COUNT] = {0, 0, 0, 0, 0, 45};
 static const uint8_t servo_max_deg[SERVO_COUNT] = {180, 180, 180, 180, 180, 135};
 static uint8_t servo_enabled[SERVO_COUNT] = {0};
-static uint8_t servo_current_deg[SERVO_COUNT] = {90, 135, 60, 90, 60, 90};
+static uint8_t servo_current_deg[SERVO_COUNT] = {90, 90, 90, 90, 90, 90};
 static uint8_t servo_target_deg[SERVO_COUNT] = {90, 90, 90, 90, 90, 90};
 
 static char bluetooth_line[BLUETOOTH_LINE_SIZE];
@@ -110,9 +110,26 @@ static uint8_t Servo_Enable(uint8_t index);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+/* Main-loop only. Never wait for a long STATUS response while moving. */
+static char tx_queue[512];
+static unsigned tx_head, tx_tail;
 static void Bluetooth_Send(const char *message)
 {
-  HAL_UART_Transmit(&huart1, (uint8_t *)message, (uint16_t)strlen(message), 100);
+  unsigned n = (unsigned)strlen(message);
+  unsigned free_bytes = (tx_tail + sizeof tx_queue - tx_head - 1U) % sizeof tx_queue;
+  if (n > free_bytes) return; /* Drop whole reply on flooding, never block motion control. */
+  while (*message) {
+    tx_queue[tx_head] = *message++;
+    tx_head = (tx_head + 1U) % sizeof tx_queue;
+  }
+}
+
+static void Bluetooth_PumpTx(void)
+{
+  if (tx_tail != tx_head && __HAL_UART_GET_FLAG(&huart1, UART_FLAG_TXE)) {
+    huart1.Instance->DR = (uint8_t)tx_queue[tx_tail];
+    tx_tail = (tx_tail + 1U) % sizeof tx_queue;
+  }
 }
 
 static void Servo_WriteAngle(uint8_t index, uint8_t angle)
@@ -158,6 +175,86 @@ static void Servo_Update(void)
   }
 }
 
+/* A pose includes only joints explicitly enabled when SAVE was sent. */
+#define POSE_CAPACITY 16U
+#define HOLD_MS 600U
+typedef struct {
+  uint8_t mask;
+  uint8_t angle[SERVO_COUNT];
+} Pose;
+
+static Pose taught[POSE_CAPACITY];
+static uint8_t saved;
+static const Pose demo[] = {
+  {1U, {95}}, {1U, {85}}, {1U, {90}}
+};
+static const Pose *program;
+static uint8_t count, step, joint;
+static uint32_t hold_start;
+typedef enum { IDLE_ARM, MOVING_ARM, HOLDING_ARM } Phase;
+static Phase phase;
+
+static uint8_t Settled(void)
+{
+  for (unsigned i = 0; i < SERVO_COUNT; ++i)
+    if (servo_current_deg[i] != servo_target_deg[i]) return 0U;
+  return 1U;
+}
+
+static void CancelProgram(void)
+{
+  phase = IDLE_ARM;
+  for (unsigned i = 0; i < SERVO_COUNT; ++i)
+    servo_target_deg[i] = servo_current_deg[i];
+}
+
+static void StartProgram(const Pose *poses, uint8_t length)
+{
+  if (!length) { Bluetooth_Send("ERR SAVE first\r\n"); return; }
+  if (!Settled()) { Bluetooth_Send("ERR moving\r\n"); return; }
+  /* Validate the entire sequence before changing any target. */
+  for (unsigned k = 0; k < length; ++k) {
+    for (unsigned i = 0; i < SERVO_COUNT; ++i) {
+      if (!(poses[k].mask & (1U << i))) continue;
+      if (!servo_enabled[i]) { Bluetooth_Send("ERR joint OFF\r\n"); return; }
+      if (poses[k].angle[i] < servo_min_deg[i] || poses[k].angle[i] > servo_max_deg[i]) {
+        Bluetooth_Send("ERR limits\r\n"); return;
+      }
+    }
+  }
+  program = poses;
+  count = length;
+  step = joint = 0U;
+  phase = MOVING_ARM;
+  Bluetooth_Send("OK AUTO\r\n");
+}
+
+static void Auto_Update(void)
+{
+  if (phase == IDLE_ARM) return;
+  if (phase == HOLDING_ARM) {
+    if ((uint32_t)(HAL_GetTick() - hold_start) < HOLD_MS) return;
+    if (++step == count) {
+      phase = IDLE_ARM;
+      Bluetooth_Send("DONE\r\n");
+      return;
+    }
+    joint = 0U;
+    phase = MOVING_ARM;
+  }
+  if (!Settled()) return;
+  /* One joint at a time, in J1..J6 order. No delays or busy waiting. */
+  const Pose *p = &program[step];
+  while (joint < SERVO_COUNT) {
+    unsigned i = joint++;
+    if (!(p->mask & (1U << i)) || p->angle[i] == servo_current_deg[i]) continue;
+    servo_target_deg[i] = p->angle[i];
+    return;
+  }
+  hold_start = HAL_GetTick();
+  phase = HOLDING_ARM;
+}
+
 static char *SkipSpaces(char *s)
 {
   while (*s == ' ' || *s == '\t')
@@ -184,6 +281,7 @@ static void Bluetooth_HandleCommand(char *line)
 
   if (strcmp(p, "HELP") == 0 || strcmp(p, "help") == 0)
   {
+    Bluetooth_Send("DEMO | SAVE | RUN | CLEAR | AUTO?\r\n");
     Bluetooth_Send("J1 90  : set joint 1 to 90 deg\r\n");
     Bluetooth_Send("J1 +1  : increase joint 1 by 1 deg\r\n");
     Bluetooth_Send("J1 -1  : decrease joint 1 by 1 deg\r\n");
@@ -197,9 +295,7 @@ static void Bluetooth_HandleCommand(char *line)
   }
   if (strcmp(p, "STOP") == 0 || strcmp(p, "stop") == 0)
   {
-    /* Hold the last commanded angle. This is NOT an emergency power cut. */
-    for (uint8_t i = 0; i < SERVO_COUNT; i++)
-      servo_target_deg[i] = servo_current_deg[i];
+    CancelProgram();
     Bluetooth_Send("OK STOP (holding position)\r\n");
     return;
   }
@@ -217,6 +313,7 @@ static void Bluetooth_HandleCommand(char *line)
   if (strncmp(p, "OFF ", 4) == 0 || strncmp(p, "off ", 4) == 0)
   {
     char *arg = SkipSpaces(p + 4);
+    CancelProgram();
     if (strcmp(arg, "ALL") == 0 || strcmp(arg, "all") == 0)
     {
       for (uint8_t i = 0; i < SERVO_COUNT; i++)
@@ -246,6 +343,44 @@ static void Bluetooth_HandleCommand(char *line)
     Bluetooth_Send("ERR use OFF 1..6 or OFF ALL\r\n");
     return;
   }
+
+  if (!strcmp(p, "AUTO?")) {
+    snprintf(reply, sizeof reply, "%s %u/%u SAVE=%u\r\n",
+             phase == IDLE_ARM ? "IDLE" : phase == MOVING_ARM ? "MOVE" : "HOLD",
+             phase == IDLE_ARM ? 0U : (unsigned)step + 1U,
+             phase == IDLE_ARM ? 0U : (unsigned)count, (unsigned)saved);
+    Bluetooth_Send(reply);
+    return;
+  }
+  if (phase != IDLE_ARM) { Bluetooth_Send("ERR busy, STOP first\r\n"); return; }
+  if (!strcmp(p, "CLEAR")) {
+    saved = 0U;
+    Bluetooth_Send("OK CLEAR\r\n");
+    return;
+  }
+  if (!strcmp(p, "SAVE")) {
+    if (!Settled()) { Bluetooth_Send("ERR moving\r\n"); return; }
+    if (saved >= POSE_CAPACITY) { Bluetooth_Send("ERR full\r\n"); return; }
+    Pose *pose = &taught[saved];
+    pose->mask = 0U;
+    for (unsigned i = 0; i < SERVO_COUNT; ++i) {
+      if (servo_enabled[i]) pose->mask |= (1U << i);
+      pose->angle[i] = servo_current_deg[i];
+    }
+    if (!pose->mask) { Bluetooth_Send("ERR no joint ON\r\n"); return; }
+    ++saved;
+    snprintf(reply, sizeof reply, "OK SAVE %u\r\n", (unsigned)saved);
+    Bluetooth_Send(reply);
+    return;
+  }
+  if (!strcmp(p, "DEMO")) {
+    if (!servo_enabled[0] || servo_current_deg[0] != 90U) {
+      Bluetooth_Send("ERR set J1 90 first\r\n"); return;
+    }
+    StartProgram(demo, sizeof demo / sizeof demo[0]);
+    return;
+  }
+  if (!strcmp(p, "RUN")) { StartProgram(taught, saved); return; }
 
   /* One joint per command. An explicit +/- means relative movement. */
   if ((p[0] == 'J' || p[0] == 'j') &&
@@ -390,15 +525,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-	HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-	HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_2);
-	HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_3);
-	HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_4);
-
-	HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_1);
-	HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_2);
-  /* Do not actuate any joint automatically at boot. */
-	
+  /* PWM starts only on the first manual command for each joint. */
   servo_last_update = HAL_GetTick();
   huart1.Init.BaudRate = BLUETOOTH_BAUDRATE;
   if (HAL_UART_Init(&huart1) != HAL_OK)
@@ -414,8 +541,10 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
+    Bluetooth_PumpTx();
     Bluetooth_ProcessRx();
     Servo_Update();
+    Auto_Update();
   }
   /* USER CODE END 3 */
 }
@@ -766,3 +895,4 @@ void assert_failed(uint8_t *file, uint32_t line)
   /* USER CODE END 6 */
 }
 #endif /* USE_FULL_ASSERT */
+
