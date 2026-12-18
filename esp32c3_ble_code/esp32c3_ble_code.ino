@@ -88,10 +88,10 @@ void setup() {
 
 void loop() {
   ledUpdate();
-  // while (Serial1.available()) {
-  //   buf[n++] = Serial1.read();
-  //   lastByte = millis();
-  //   if (n == sizeof(buf)) flushToBle();
-  // }
-  // if (n && millis() - lastByte > 5) flushToBle();
+  while (Serial1.available()) {
+    buf[n++] = Serial1.read();
+    lastByte = millis();
+    if (n == sizeof(buf)) flushToBle();
+  }
+  if (n && millis() - lastByte > 5) flushToBle();
 }
